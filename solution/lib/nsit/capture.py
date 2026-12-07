@@ -1,0 +1,320 @@
+"""Spot decisions in what the person says and turn them into draft rules.
+
+Pure pattern matching, no model call: the same prompt always gives the same
+draft, so repeated runs behave the same. Claude refines the draft afterwards
+with `nsit amend`.
+"""
+import datetime
+import re
+import subprocess
+
+from . import store
+from .redact import redact
+
+_DECISION = [
+    r"\b(?:always|never)\b",
+    r"\b(?:don'?t|do not|stop|avoid|no more|quit)\s+(?:ever\s+)?(?:use|using|run|running|touch|touching|edit|editing|"
+    r"modify|modifying|change|changing|add|adding|commit|committing|call|calling|import|importing|install|installing|"
+    r"push|pushing|deploy|deploying|write|writing|put|putting|mock|mocking|delete|deleting|rename|renaming|bump|"
+    r"upgrade|downgrade|refactor|create|creating)\b",
+    r"\bfrom now on\b",
+    r"\bgoing forward\b",
+    r"\bwe(?:'ve| have)? (?:agreed|decided|settled on|chose|picked)\b",
+    r"\b(?:let'?s|we(?:'ll| will| should| must)) (?:always |only )?(?:use|stick|keep|go with|switch|prefer|run|put|leave)\b",
+    r"\b(?:here|in this (?:repo|project|codebase)),? we\b",
+    r"\bwe (?:use|run|deploy with|test with|build with)\b",
+    r"\binstead of\b",
+    r"\bprefer\s+\S+.{0,40}\s+(?:over|to)\b",
+    r"\bmake sure (?:to|you|that|we)\b",
+    r"\b(?:leave|keep)\s+.{1,80}\s+(?:alone|untouched|as is|as-is|frozen)\b",
+    r"\bremember (?:that|to)\b",
+    r"\bthe rule is\b",
+    r"\buntil\b.{1,80}\b(?:merged|released|ships?|lands?|removed|deleted|gone|done|finished|over)\b",
+]
+_DECISION_RE = re.compile("|".join(_DECISION), re.I)
+_QUESTION_START = re.compile(r"^\s*(?:why|how|what|when|where|which|who|can|could|would|does|do you|did|is|are|should i|should we)\b", re.I)
+_WHY_SPLIT = re.compile(r"\s*(?:,|;|\s[-–—]+)?\s*\b(because|since|so that|as otherwise|otherwise|due to|the reason is|it'?s because)\b\s*", re.I)
+_NEXT_REASON = re.compile(r"^\s*(?:it|that|this|they|those|these|the reason|otherwise|because)\b", re.I)
+_LEAD = re.compile(r"^\s*(?:ok(?:ay)?|also|and|btw|by the way|oh|so|note|fyi|hey|please|actually|one more thing|let'?s)[,:!.]?\s+", re.I)
+
+KNOWN_COMMANDS = {
+    "npm", "npx", "yarn", "pnpm", "bun", "node", "deno", "pip", "pip3", "pipenv", "poetry", "uv", "python", "python3",
+    "pytest", "jest", "vitest", "mocha", "eslint", "prettier", "tsc", "make", "cargo", "go", "docker", "docker-compose",
+    "kubectl", "helm", "terraform", "curl", "wget", "sudo", "brew", "apt", "apt-get", "gradle", "mvn", "rake",
+    "bundle", "composer", "dotnet", "git", "rm", "sed", "awk", "nodemon", "ts-node", "tsx", "webpack", "vite",
+}
+
+_PATH_RE = re.compile(
+    r"(?<![\w/.:@-])((?:\.{0,2}/)?[A-Za-z0-9_.@-]+(?:/[A-Za-z0-9_.*@-]+)+/?"
+    r"|[A-Za-z0-9_*-]+\.(?:py|js|mjs|cjs|ts|tsx|jsx|go|rb|rs|java|kt|swift|php|cs|md|json|ya?ml|toml|ini|cfg|sql|css|scss|"
+    r"html|sh|tf|lock|env\.example|txt))(?![\w/])"
+)
+_BACKTICK_RE = re.compile(r"`([^`\n]{1,120})`")
+_SCRIPT_RE = re.compile(r"\b((?:npm|pnpm|yarn|bun) run [\w:.-]+|(?:pnpm|yarn|bun) [\w:.-]+|make [\w.-]+)\b")
+_THING_RE = re.compile(
+    r"\b(?:the\s+)?([A-Za-z][\w-]{2,30})\s+(?:page|component|module|service|package|folder|directory|dir|screen|"
+    r"endpoint|route|api|table|schema|migration|migrations|tests?|config|controller|model|view|layout|feature)\b",
+    re.I,
+)
+_STOP = {"the", "this", "that", "these", "those", "any", "every", "each", "our", "your", "my", "a", "an", "new", "old",
+         "all", "other", "same", "whole", "main", "unit", "test", "tests"}
+
+_MONTHS = {m: i + 1 for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"])}
+
+
+def _sentences(text):
+    text = re.sub(r"```.*?```", " ", text or "", flags=re.S)  # code blocks are not decisions
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
+    return [p.strip() for p in parts if p and p.strip()]
+
+
+def is_decision(sentence):
+    s = sentence.strip()
+    if not s or s.endswith("?") or _QUESTION_START.match(s):
+        return False
+    if len(s) < 8 or len(s) > 400:
+        return False
+    return bool(_DECISION_RE.search(s))
+
+
+def split_why(sentence):
+    """'Use pnpm because npm breaks the lockfile' -> ('Use pnpm', 'npm breaks the lockfile')."""
+    m = _WHY_SPLIT.search(sentence)
+    if not m or m.start() < 4:
+        return sentence, None
+    rule = sentence[: m.start()].strip(" ,;-")
+    why = sentence[m.end():].strip(" .")
+    return (rule, why) if why else (sentence, None)
+
+
+def _clean(text):
+    t = _LEAD.sub("", text.strip())
+    t = _LEAD.sub("", t)
+    t = t.strip()
+    return t[:1].upper() + t[1:] if t else t
+
+
+def extract_paths(text):
+    found = []
+    for b in _BACKTICK_RE.findall(text):
+        b = b.strip()
+        if "/" in b or re.search(r"\.\w{1,5}$", b):
+            if " " not in b and "://" not in b:
+                found.append(b)
+    for p in _PATH_RE.findall(text):
+        if "://" in p or p.startswith("http"):
+            continue
+        if re.match(r"^\d+(/\d+)+$", p):  # dates like 12/09
+            continue
+        if p not in found:
+            found.append(p)
+    out = []
+    for p in found:
+        p = p[2:] if p.startswith("./") else p
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
+def extract_anchors(text):
+    anchors = list(extract_paths(text))
+    for s in _SCRIPT_RE.findall(text):
+        if s not in anchors:
+            anchors.append(s)
+    return anchors
+
+
+def existing_anchors(root, anchors):
+    """Keep only anchors that exist now, so 'stale' later means the code really moved."""
+    from .expiry import check_stale
+    return [a for a in anchors if not check_stale(root, {"anchors": [a]})]
+
+
+def _repo_files(root):
+    try:
+        out = subprocess.run(["git", "-C", root, "ls-files"], capture_output=True, text=True, timeout=5)
+        if out.returncode == 0:
+            return out.stdout.splitlines()
+    except Exception:
+        pass
+    return []
+
+
+def things(sentence):
+    out = []
+    for m in _THING_RE.finditer(sentence):
+        w = m.group(1).lower()
+        if w not in _STOP and w not in out:
+            out.append(w)
+    return out
+
+
+def paths_for_things(root, names, limit=4):
+    """'the checkout page' -> globs for repo folders/files named like 'checkout'."""
+    if not names:
+        return []
+    files = _repo_files(root)
+    globs = []
+    for name in names:
+        hits = set()
+        for f in files:
+            parts = f.split("/")
+            for i, seg in enumerate(parts):
+                stem = seg.split(".")[0].lower()
+                if stem == name or stem.replace("-", "").replace("_", "") == name.replace("-", ""):
+                    hits.add("/".join(parts[: i + 1]) + ("/**" if i < len(parts) - 1 else ""))
+                    break
+        hits = sorted(hits, key=len)
+        if 0 < len(hits) <= limit:
+            globs += [h for h in hits if h not in globs]
+    return globs
+
+
+def _today():
+    return datetime.date.today()
+
+
+def parse_until(sentence):
+    """Return an expires_when condition, or None."""
+    s = sentence
+    low = s.lower()
+    if re.search(r"\b(?:just )?(?:for )?today\b", low) and not re.search(r"\buntil\b", low):
+        return {"type": "date", "value": (_today() + datetime.timedelta(days=1)).isoformat(), "text": "today only"}
+    if re.search(r"\b(?:for )?this week\b", low):
+        return {"type": "date", "value": (_today() + datetime.timedelta(days=7)).isoformat(), "text": "this week"}
+    m = re.search(r"\buntil\b\s+(.+?)(?:[.;!,]|\s+because\b|\s+since\b|$)", s, re.I)
+    if not m:
+        return None
+    cond = m.group(1).strip()
+    c = cond.lower()
+    d = re.search(r"(\d{4}-\d{2}-\d{2})", c)
+    if d:
+        return {"type": "date", "value": d.group(1), "text": "until " + cond}
+    d = re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b", c)
+    if d:
+        month, day = _MONTHS[d.group(1)], int(d.group(2))
+        year = _today().year
+        try:
+            when = datetime.date(year, month, day)
+            if when < _today() - datetime.timedelta(days=31):
+                when = datetime.date(year + 1, month, day)
+            return {"type": "date", "value": when.isoformat(), "text": "until " + cond}
+        except ValueError:
+            pass
+    v = re.search(r"\bv?(\d+\.\d+(?:\.\d+)?|\d+)\b", c)
+    if v and re.search(r"\b(?:release|version|v\d|ship|tag|bump|upgrade)", c):
+        return {"type": "version", "value": v.group(1), "text": "until " + cond}
+    g = re.search(r"(?:the\s+)?(.+?)\s+(?:branch\s+|pr\s+|pull request\s+)?(?:is|gets|has been|are|get)\s+merged", c)
+    if g or "merged" in c:
+        subject = g.group(1) if g else c.replace("merged", "")
+        subject = re.sub(r"^(?:the|our|my)\s+", "", subject.strip())
+        return {"type": "merged", "value": subject, "text": "until " + cond}
+    p = re.search(r"(.+?)\s+(?:is|gets|has been|are)\s+(?:removed|deleted|gone)", c)
+    if p:
+        paths = extract_paths(cond)
+        return {"type": "path_gone", "value": paths[0] if paths else p.group(1).strip(), "text": "until " + cond}
+    return {"type": "condition", "value": cond, "text": "until " + cond}
+
+
+def _command_rx(cmd):
+    words = [re.escape(w) for w in cmd.split()]
+    return r"(?:^|[\s;&|(`])" + r"\s+".join(words) + r"(?=\s|$|;|&|\|)"
+
+
+def parse_forbid(sentence, root):
+    """What would count as breaking the rule, if it can be checked mechanically."""
+    s = sentence
+    forbid = {}
+    m = re.search(
+        r"\b(?:don'?t|do not|never|stop|avoid|no more)\s+(?:ever\s+)?(?:use|using|run|running|call|calling|install|"
+        r"installing|import|importing)\s+`?([A-Za-z0-9@][\w@./:+-]*(?:\s+--?[\w-]+)?)`?",
+        s, re.I)
+    target = m.group(1) if m else None
+    if not target:
+        m = re.search(r"\buse\s+`?[\w@./:+-]+`?\s+instead of\s+`?([A-Za-z0-9@][\w@./:+-]*(?:\s+[\w:.-]+)?)`?", s, re.I)
+        target = m.group(1) if m else None
+    if not target:
+        # "always use pnpm, never npm" / "use pnpm, not npm" / "no npm"
+        for m in re.finditer(r"\b(?:never|not|no)\s+`?([A-Za-z0-9@][\w@./:+-]*)`?", s, re.I):
+            if m.group(1).lower() in KNOWN_COMMANDS:
+                target = m.group(1)
+                break
+    if not target:
+        m = re.search(r"\bprefer\s+`?[\w@./:+-]+`?\s+(?:over|to)\s+`?([A-Za-z0-9@][\w@./:+-]*)`?", s, re.I)
+        target = m.group(1) if m else None
+    if target:
+        target = target.strip().rstrip(".,")
+        head = target.split()[0].lower()
+        forbid["target"] = target
+        if head in KNOWN_COMMANDS:
+            forbid["command"] = _command_rx(target)
+        else:
+            word = re.escape(target.split()[0])
+            forbid["content"] = r"(?<![\w-])" + word + r"(?![\w-])"
+            forbid["command"] = r"(?<![\w/-])" + word + r"(?![\w-])"
+    touch = re.search(r"\b(?:don'?t|do not|never|stop)\s+(?:ever\s+)?(?:touch|edit|modify|change|delete|rename|refactor)\b", s, re.I) \
+        or re.search(r"\b(?:leave|keep)\s+.{1,80}\s+(?:alone|untouched|as is|as-is|frozen)\b", s, re.I)
+    if touch:
+        paths = extract_paths(s) or paths_for_things(root, things(s))
+        if paths:
+            forbid["paths"] = paths
+    return forbid or None
+
+
+def draft_from_sentence(sentence, next_sentence, root, session_id, who):
+    text, why = split_why(sentence)
+    why_source = "stated"
+    if not why:
+        # "Leave X alone until the redesign is merged, Ana is rewriting it."
+        m = re.search(r"\buntil\b[^,]+,\s*(?!and\b|or\b|but\b|then\b)([A-Za-z][^,]*\b(?:is|are|was|were|has|have|will|keeps?|breaks?|needs?)\b[^,]*)$",
+                      sentence.rstrip(" ."), re.I)
+        if m:
+            why = m.group(1).strip()
+            text = sentence[: m.start(1)].rstrip(" ,")
+    if not why and next_sentence and _NEXT_REASON.match(next_sentence) and not is_decision(next_sentence):
+        why = next_sentence.strip()
+    if not why:
+        why = "Not stated by the user."
+        why_source = "not_stated"
+    text = _clean(text)
+    paths = extract_paths(sentence)
+    keywords = []
+    if not paths:
+        names = things(sentence)
+        paths = paths_for_things(root, names)
+        keywords = names if not paths else []
+    forbid = parse_forbid(sentence, root)
+    # A "leave X alone" rule is scoped to X; a "never use npm" rule is project-wide.
+    scope_paths = paths if not (forbid and "command" in forbid and not forbid.get("paths")) else []
+    scope = {"paths": scope_paths, "keywords": keywords if scope_paths == [] and not forbid else [], "tools": []}
+    if forbid and forbid.get("paths"):
+        scope["paths"] = forbid["paths"]
+    rule = store.make_rule(
+        text=text,
+        why=why,
+        why_source=why_source,
+        who=who,
+        source={"origin": "prompt", "session": session_id, "quote": redact(sentence)[:300]},
+        scope=scope,
+        expires_when=parse_until(sentence),
+        anchors=existing_anchors(root, extract_anchors(sentence)),
+        forbid=forbid,
+        draft=True,
+    )
+    return rule
+
+
+def drafts_from_prompt(prompt, root, session_id):
+    who_name = store.git_user(root)
+    who = "user" + (" (%s)" % who_name if who_name else "")
+    sents = _sentences(prompt)
+    out = []
+    for i, s in enumerate(sents):
+        if is_decision(s):
+            nxt = sents[i + 1] if i + 1 < len(sents) else None
+            try:
+                out.append(draft_from_sentence(s, nxt, root, session_id, who))
+            except store.StoreError:
+                continue
+    return out
