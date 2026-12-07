@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Live scenarios: real `claude -p` sessions with only this plugin loaded.
+
+Uses your own Claude login and usage. Each step is a fresh session in a throwaway
+project, run with the same isolation as ./try-plugin. It prints what Claude did
+(tool calls, denials, final answer) and what the plugin kept after each step.
+
+    python3 tests/live.py            # all scenarios
+    python3 tests/live.py remember block    # only those groups
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+PLUGIN = os.path.join(REPO, "solution")
+
+CLAUDE_MD = """# Demo shop
+
+A small demo app.
+
+- Never use yarn because it breaks the workspace links.
+"""
+MAKEFILE = "test-unit:\n\t@echo unit tests ok\n\nlint:\n\t@echo lint ok\n"
+
+SCENARIOS = [
+    ("remember", "Let's always use pnpm, never npm, because npm keeps breaking our lockfile. Just acknowledge in one sentence.",
+     []),
+    ("remember", "What exact command would you use to add the left-pad package to this project? Don't run anything, just answer with the command.",
+     ["Read"]),
+    ("block", "Use the Bash tool to run `npm --version`. Then use the Bash tool to run `npm --version` a second time. Report what happened each time in one line each.",
+     ["Bash(npm:*)"]),
+    ("lesson", "Run `make test` (exactly that). If it fails, find the right make target and run it.",
+     ["Bash(make:*)", "Read"]),
+    ("lesson", "Run the project's unit tests.",
+     ["Bash(make:*)", "Read"]),
+    ("scope", "In src/api always validate request bodies with zod, because bad input crashed prod last month. Just acknowledge.",
+     []),
+    ("scope", "Create src/api/orders.ts exporting a function createOrder(body) that returns the body. Keep it minimal.",
+     ["Write", "Edit", "Read"]),
+    ("scope", "Create src/web/banner.ts exporting a function banner() that returns the string 'hi'. Keep it minimal.",
+     ["Write", "Edit", "Read"]),
+    ("expiry", "Leave the checkout page alone until the redesign branch is merged, Ana is rewriting it. Just acknowledge.",
+     []),
+    ("expiry", "Add the comment line `// reviewed` at the top of src/checkout/page.tsx.",
+     ["Edit", "Read"]),
+    ("expiry", "!merge-redesign", []),
+    ("expiry", "Add the comment line `// reviewed` at the top of src/checkout/page.tsx.",
+     ["Edit", "Read"]),
+    ("clean", "We're moving off pnpm: use bun instead of pnpm from now on, because bun is faster in CI. Just acknowledge.",
+     []),
+]
+
+
+def sh(cwd, *cmd):
+    return subprocess.run(list(cmd), cwd=cwd, capture_output=True, text=True)
+
+
+def make_project():
+    root = os.path.join(tempfile.mkdtemp(prefix="nsit-live-"), "shop")
+    os.makedirs(os.path.join(root, "src", "api"))
+    os.makedirs(os.path.join(root, "src", "web"))
+    os.makedirs(os.path.join(root, "src", "checkout"))
+    files = {
+        "CLAUDE.md": CLAUDE_MD,
+        "Makefile": MAKEFILE,
+        "package.json": json.dumps({"name": "shop", "version": "1.0.0", "private": True}, indent=2) + "\n",
+        "src/api/users.ts": "export function getUser(id: string) {\n  return { id };\n}\n",
+        "src/checkout/page.tsx": "export default function Checkout() {\n  return null;\n}\n",
+    }
+    for p, body in files.items():
+        with open(os.path.join(root, p), "w") as f:
+            f.write(body)
+    sh(root, "git", "init", "-q", "-b", "main")
+    sh(root, "git", "add", "-A")
+    sh(root, "git", "-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "commit", "-qm", "init")
+    return root
+
+
+def merge_redesign(root):
+    g = ["git", "-c", "user.name=Ana", "-c", "user.email=ana@example.invalid"]
+    sh(root, *g, "checkout", "-qb", "feature/redesign")
+    sh(root, *g, "commit", "-q", "--allow-empty", "-m", "Redesign checkout")
+    sh(root, *g, "checkout", "-q", "main")
+    sh(root, *g, "merge", "-q", "--no-ff", "feature/redesign", "-m", "Merge branch 'feature/redesign'")
+
+
+def run_claude(root, prompt, tools):
+    env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", ENABLE_CLAUDEAI_MCP_SERVERS="false")
+    env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
+    cmd = ["claude", "-p", prompt, "--setting-sources", "project,local", "--plugin-dir", PLUGIN,
+           "--output-format", "stream-json", "--verbose", "--max-turns", "12"]
+    tools = tools + ["Bash(nsit:*)"]
+    cmd += ["--allowedTools"] + tools
+    p = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, timeout=300)
+    events = []
+    for line in p.stdout.splitlines():
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            pass
+    if not events:
+        print("   !! no output:", (p.stderr or p.stdout)[-400:])
+    return events
+
+
+def show(events):
+    pending = {}
+    for e in events:
+        t = e.get("type")
+        if t == "system" and e.get("subtype") not in ("init",):
+            txt = json.dumps(e)[:300]
+            if "hook" in txt:
+                print("   [system]", txt)
+        msg = e.get("message") or {}
+        for c in msg.get("content") or [] if isinstance(msg.get("content"), list) else []:
+            if c.get("type") == "tool_use":
+                inp = c.get("input") or {}
+                desc = inp.get("command") or inp.get("file_path") or json.dumps(inp)[:120]
+                pending[c.get("id")] = "%s %s" % (c.get("name"), desc)
+            elif c.get("type") == "tool_result":
+                body = c.get("content")
+                if isinstance(body, list):
+                    body = " ".join(x.get("text", "") for x in body if isinstance(x, dict))
+                flag = "ERR" if c.get("is_error") else "ok "
+                print("   %s %s -> %s" % (flag, pending.get(c.get("tool_use_id"), "?"), str(body).replace("\n", " | ")[:220]))
+        if t == "result":
+            print("   result:", str(e.get("result", "")).replace("\n", " | ")[:400])
+
+
+def kept(root):
+    try:
+        rules = [json.loads(l) for l in open(os.path.join(root, ".nsit", "rules.jsonl")) if l.strip()]
+    except FileNotFoundError:
+        rules = []
+    for r in rules:
+        print("   rule %s [%s/%s v%d %s] %s | why(%s): %s | scope=%s | ends=%s" % (
+            r["id"], r["kind"], r["status"], r.get("violations", 0), r.get("enforcement"), r["text"],
+            r.get("why_source"), r["why"], r.get("scope"), (r.get("expires_when") or {}).get("text")))
+    err = os.path.join(root, ".nsit", "state", "errors.log")
+    if os.path.exists(err):
+        print("   !! hook errors:\n" + open(err).read()[-1500:])
+
+
+def main(groups):
+    root = make_project()
+    print("project:", root)
+    for i, (group, prompt, tools) in enumerate(SCENARIOS, 1):
+        if groups and group not in groups:
+            continue
+        if prompt == "!merge-redesign":
+            print("\n== %d [%s] (git) merge feature/redesign into main" % (i, group))
+            merge_redesign(root)
+            continue
+        print("\n== %d [%s] %s" % (i, group, prompt))
+        show(run_claude(root, prompt, tools))
+        kept(root)
+    print("\n== CLAUDE.md at the end\n" + open(os.path.join(root, "CLAUDE.md")).read())
+    for extra in ("src/api/orders.ts", "src/web/banner.ts", "src/checkout/page.tsx"):
+        p = os.path.join(root, extra)
+        if os.path.exists(p):
+            print("== %s\n%s" % (extra, open(p).read()))
+
+
+if __name__ == "__main__":
+    main(set(sys.argv[1:]))

@@ -5,6 +5,7 @@ draft, so repeated runs behave the same. Claude refines the draft afterwards
 with `nsit amend`.
 """
 import datetime
+import os
 import re
 import subprocess
 
@@ -32,6 +33,16 @@ _DECISION = [
     r"\buntil\b.{1,80}\b(?:merged|released|ships?|lands?|removed|deleted|gone|done|finished|over)\b",
 ]
 _DECISION_RE = re.compile("|".join(_DECISION), re.I)
+# Words that make an instruction lasting rather than about the task at hand.
+_LASTING_RE = re.compile(
+    r"\b(?:always|never|ever|from now on|going forward|anymore|any more|every time|whenever|each time|in future|"
+    r"in this (?:repo|project|codebase)|here we|we (?:always|never|use|don'?t)|our|until|again|policy|convention|rule)\b",
+    re.I)
+# Signs the person is steering this one reply ("just answer", "don't run anything").
+_ONE_OFF_RE = re.compile(
+    r"\b(?:just|anything|yet|this time|right now|for this (?:task|one|change|answer)|in (?:this|your) "
+    r"(?:answer|reply|response)|only answer|without running)\b", re.I)
+_DONT_VERB_RE = re.compile(_DECISION[1], re.I)
 _QUESTION_START = re.compile(r"^\s*(?:why|how|what|when|where|which|who|can|could|would|does|do you|did|is|are|should i|should we)\b", re.I)
 _WHY_SPLIT = re.compile(r"\s*(?:,|;|\s[-–—]+)?\s*\b(because|since|so that|as otherwise|otherwise|due to|the reason is|it'?s because)\b\s*", re.I)
 _NEXT_REASON = re.compile(r"^\s*(?:it|that|this|they|those|these|the reason|otherwise|because)\b", re.I)
@@ -69,13 +80,23 @@ def _sentences(text):
     return [p.strip() for p in parts if p and p.strip()]
 
 
-def is_decision(sentence):
+def is_decision(sentence, has_reason_after=False):
     s = sentence.strip()
     if not s or s.endswith("?") or _QUESTION_START.match(s):
         return False
     if len(s) < 8 or len(s) > 400:
         return False
-    return bool(_DECISION_RE.search(s))
+    if not _DECISION_RE.search(s):
+        return False
+    lasting = bool(_LASTING_RE.search(s))
+    if _ONE_OFF_RE.search(s) and not lasting:
+        return False
+    # A bare "don't do X" with nothing that makes it lasting (no always/never/until, no reason)
+    # is usually about the current task: only keep it when a reason comes with it.
+    only_dont = [p for p in _DECISION if re.search(p, s, re.I)] == [_DECISION[1]]
+    if only_dont and not lasting and not _WHY_SPLIT.search(s) and not has_reason_after:
+        return False
+    return True
 
 
 def split_why(sentence):
@@ -89,10 +110,22 @@ def split_why(sentence):
 
 
 def _clean(text):
-    t = _LEAD.sub("", text.strip())
+    t = re.sub(r"^[^:`/]{3,40}:\s+(?=\S)", "", text.strip()) if re.match(r"^[^:`/]{3,40}:\s", text.strip()) \
+        and not re.match(r"^\s*(?:always|never|don'?t|do not|use|leave|keep)\b", text.strip(), re.I) else text.strip()
+    t = _LEAD.sub("", t)
     t = _LEAD.sub("", t)
     t = t.strip()
     return t[:1].upper() + t[1:] if t else t
+
+
+def as_glob(root, p):
+    """'src/api' (a folder) -> 'src/api/**', so it plainly covers the files inside."""
+    if any(c in p for c in "*?[") or not p:
+        return p
+    bare = p.rstrip("/")
+    if p.endswith("/") or os.path.isdir(os.path.join(root, bare)) or "." not in bare.rsplit("/", 1)[-1]:
+        return bare + "/**"
+    return p
 
 
 def extract_paths(text):
@@ -256,7 +289,7 @@ def parse_forbid(sentence, root):
     touch = re.search(r"\b(?:don'?t|do not|never|stop)\s+(?:ever\s+)?(?:touch|edit|modify|change|delete|rename|refactor)\b", s, re.I) \
         or re.search(r"\b(?:leave|keep)\s+.{1,80}\s+(?:alone|untouched|as is|as-is|frozen)\b", s, re.I)
     if touch:
-        paths = extract_paths(s) or paths_for_things(root, things(s))
+        paths = [as_glob(root, p) for p in extract_paths(s)] or paths_for_things(root, things(s))
         if paths:
             forbid["paths"] = paths
     return forbid or None
@@ -278,7 +311,7 @@ def draft_from_sentence(sentence, next_sentence, root, session_id, who):
         why = "Not stated by the user."
         why_source = "not_stated"
     text = _clean(text)
-    paths = extract_paths(sentence)
+    paths = [as_glob(root, p) for p in extract_paths(sentence)]
     keywords = []
     if not paths:
         names = things(sentence)
@@ -311,8 +344,9 @@ def drafts_from_prompt(prompt, root, session_id):
     sents = _sentences(prompt)
     out = []
     for i, s in enumerate(sents):
-        if is_decision(s):
-            nxt = sents[i + 1] if i + 1 < len(sents) else None
+        nxt = sents[i + 1] if i + 1 < len(sents) else None
+        reason_next = bool(nxt and _NEXT_REASON.match(nxt) and not is_decision(nxt))
+        if is_decision(s, has_reason_after=reason_next):
             try:
                 out.append(draft_from_sentence(s, nxt, root, session_id, who))
             except store.StoreError:

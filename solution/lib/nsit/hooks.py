@@ -386,6 +386,11 @@ def post_tool_use(inp):
         return None
     failures = [f for f in failures if f is not match and f.get("command") != match["command"]]
     store.write_state(root, "failures.json", failures)
+    # Never learn "use X instead" when X breaks a rule the person set (e.g. pnpm is missing,
+    # so Claude fell back to npm, which they banned): that would contradict them.
+    active = [r for r in store.load(root) if r.get("status") == "active" and r.get("kind") == "rule"]
+    if any(_breaks(r, [], "", ok, "Bash") for r in active):
+        return None
 
     failed_words = match["command"].split()
     prefix = " ".join(failed_words[:2]) if len(failed_words) > 1 else failed_words[0]

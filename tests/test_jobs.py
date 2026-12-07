@@ -97,6 +97,23 @@ class Remember(Base):
         self.say("Why does this never work? Can you always check the logs first?")
         self.assertEqual(self.rules(), [])
 
+    def test_one_off_instructions_are_not_rules(self):
+        # Found in a live run: this was kept and stopped every later session from running commands.
+        self.say("What command would you use? Don't run anything, just answer with the command.")
+        self.say("Don't change the tests yet.")
+        self.say("Just use the existing helper for this one.")
+        self.assertEqual(self.rules(), [])
+
+    def test_lasting_dont_is_still_a_rule(self):
+        self.say("Don't run migrations against prod from a laptop, because it skips the backup.")
+        self.say("Don't use lodash in this repo.")
+        self.assertEqual(len(self.rules()), 2)
+
+    def test_lead_in_is_dropped(self):
+        self.say("We're switching: use bun instead of yarn from now on, because bun is faster in CI.")
+        [r] = self.rules()
+        self.assertEqual(r["text"], "Use bun instead of yarn from now on")
+
     def test_same_decision_twice_is_not_duplicated(self):
         self.say("Never use npm because it breaks the lockfile.")
         self.session = "s2"
@@ -148,6 +165,7 @@ class Ends(Base):
 class Scope(Base):
     def test_path_rule_only_shows_for_its_files(self):
         self.say("In src/api always validate request bodies with zod because bad input crashed prod.")
+        self.assertEqual(self.rules()[0]["scope"]["paths"], ["src/api/**"])
         self.assertNotIn("zod", self.claude_md())
         out = self.edit("src/api/users.ts")
         self.assertIn("zod", out.get("additionalContext", ""))
@@ -173,6 +191,14 @@ class Learn(Base):
         self.assertIn("pnpm test:unit", r["text"])
         self.assertIn("Missing script", r["why"])
         self.assertIn("pnpm test:unit", self.claude_md())
+
+    def test_no_lesson_that_contradicts_a_rule(self):
+        self.say("Always use pnpm, never npm, because npm breaks the lockfile.")
+        self.ev(hooks.post_tool_use_failure, tool_name="Bash", tool_input={"command": "pnpm add left-pad"},
+                error="Exit code 127\nzsh: command not found: pnpm")
+        self.ev(hooks.post_tool_use, tool_name="Bash", tool_input={"command": "npm install left-pad"},
+                tool_response={})
+        self.assertEqual([r["kind"] for r in self.rules()], ["rule"])
 
     def test_unrelated_success_is_not_a_lesson(self):
         self.ev(hooks.post_tool_use_failure, tool_name="Bash", tool_input={"command": "npm test"},
