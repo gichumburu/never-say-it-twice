@@ -1,0 +1,246 @@
+"""The six scored jobs, driven through the hook handlers in a throwaway git repo."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "solution", "lib"))
+from nsit import hooks, store  # noqa: E402
+
+A30 = "Ab3" * 12
+
+
+def git(root, *args):
+    subprocess.run(["git", "-C", root] + list(args), check=True, capture_output=True)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="nsit-")
+        os.environ["NSIT_PROJECT_DIR"] = self.root
+        git(self.root, "init", "-q", "-b", "main")
+        git(self.root, "config", "user.name", "Tester")
+        git(self.root, "config", "user.email", "t@example.invalid")
+        for p in ("src/api/users.ts", "src/web/home.tsx", "src/checkout/page.tsx", "scripts/deploy.sh"):
+            os.makedirs(os.path.join(self.root, os.path.dirname(p)), exist_ok=True)
+            open(os.path.join(self.root, p), "w").write("// x\n")
+        json.dump({"name": "demo", "version": "1.0.0", "scripts": {"test:unit": "vitest"}},
+                  open(os.path.join(self.root, "package.json"), "w"))
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "init")
+        self.session = "s1"
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+        os.environ.pop("NSIT_PROJECT_DIR", None)
+
+    def ev(self, fn, **kw):
+        inp = {"session_id": self.session, "cwd": self.root}
+        inp.update(kw)
+        out = fn(inp)
+        return out["hookSpecificOutput"] if out else {}
+
+    def start(self, source="startup"):
+        return self.ev(hooks.session_start, source=source)
+
+    def say(self, prompt):
+        return self.ev(hooks.user_prompt_submit, prompt=prompt)
+
+    def bash(self, command):
+        return self.ev(hooks.pre_tool_use, tool_name="Bash", tool_input={"command": command})
+
+    def edit(self, path, new="x"):
+        return self.ev(hooks.pre_tool_use, tool_name="Edit",
+                       tool_input={"file_path": os.path.join(self.root, path), "old_string": "// x", "new_string": new})
+
+    def rules(self):
+        return store.load(self.root)
+
+    def claude_md(self):
+        try:
+            return open(os.path.join(self.root, "CLAUDE.md")).read()
+        except FileNotFoundError:
+            return ""
+
+    def all_kept(self):
+        out = ""
+        for dp, _, fs in os.walk(os.path.join(self.root, ".nsit")):
+            for f in fs:
+                out += open(os.path.join(dp, f), errors="ignore").read()
+        return out + self.claude_md()
+
+
+class Remember(Base):
+    def test_decision_with_why_comes_back_next_session(self):
+        self.start()
+        out = self.say("Let's always use pnpm, never npm, because npm keeps breaking the lockfile.")
+        self.assertIn("Recorded", out["additionalContext"])
+        [r] = self.rules()
+        self.assertEqual(r["why_source"], "stated")
+        self.assertIn("lockfile", r["why"])
+        self.assertTrue(r["who"].startswith("user"))
+        self.assertEqual(r["source"]["origin"], "prompt")
+        self.session = "s2"
+        self.start()
+        self.assertIn("pnpm", self.claude_md())
+        self.assertIn("lockfile", self.claude_md())
+
+    def test_reason_in_next_sentence(self):
+        self.say("Don't use moment.js. It is too heavy for our bundle.")
+        [r] = self.rules()
+        self.assertIn("too heavy", r["why"])
+
+    def test_questions_are_not_rules(self):
+        self.say("Why does this never work? Can you always check the logs first?")
+        self.assertEqual(self.rules(), [])
+
+    def test_same_decision_twice_is_not_duplicated(self):
+        self.say("Never use npm because it breaks the lockfile.")
+        self.session = "s2"
+        self.say("Never use npm because it breaks the lockfile.")
+        self.assertEqual(len(self.rules()), 1)
+
+
+class Ends(Base):
+    def test_until_merged(self):
+        self.say("Leave the checkout page alone until the redesign branch is merged, because Ana is rewriting it.")
+        [r] = self.rules()
+        self.assertEqual(r["expires_when"]["type"], "merged")
+        self.assertEqual(r["scope"]["paths"], ["src/checkout/**"])
+        self.start()
+        self.assertEqual(len(self.rules()), 1)
+        git(self.root, "checkout", "-qb", "feature/redesign")
+        open(os.path.join(self.root, "src/checkout/page.tsx"), "w").write("// new\n")
+        git(self.root, "commit", "-qam", "redesign")
+        git(self.root, "checkout", "-q", "main")
+        git(self.root, "merge", "-q", "--no-ff", "feature/redesign", "-m", "Merge branch 'feature/redesign'")
+        out = self.start()
+        self.assertEqual(self.rules(), [])
+        self.assertIn("ended", out["additionalContext"])
+        self.assertEqual(store.load_archive(self.root)[0]["status"], "expired")
+
+    def test_reason_after_until_clause(self):
+        self.say("Leave the checkout page alone until the redesign is merged, Ana is rewriting it.")
+        [r] = self.rules()
+        self.assertEqual(r["why"], "Ana is rewriting it")
+        self.assertEqual(r["expires_when"]["value"], "redesign")
+        self.assertNotIn("Ana", r["text"])
+
+    def test_date(self):
+        self.say("Don't deploy on Fridays until 2020-01-01 because of the freeze.")
+        self.start()
+        self.assertEqual(self.rules(), [])
+
+    def test_stale_when_code_moves(self):
+        self.say("Always deploy with scripts/deploy.sh because it runs the migrations first.")
+        [r] = self.rules()
+        self.assertIn("scripts/deploy.sh", r["anchors"])
+        os.remove(os.path.join(self.root, "scripts/deploy.sh"))
+        out = self.start()
+        self.assertIn("stale", out["additionalContext"])
+        self.assertEqual(self.rules()[0]["status"], "stale")
+        self.assertNotIn("deploy.sh", self.claude_md())
+
+
+class Scope(Base):
+    def test_path_rule_only_shows_for_its_files(self):
+        self.say("In src/api always validate request bodies with zod because bad input crashed prod.")
+        self.assertNotIn("zod", self.claude_md())
+        out = self.edit("src/api/users.ts")
+        self.assertIn("zod", out.get("additionalContext", ""))
+        self.session = "s2"
+        out = self.edit("src/web/home.tsx")
+        self.assertNotIn("zod", out.get("additionalContext", ""))
+
+    def test_shown_once_per_session(self):
+        self.say("In src/api always validate request bodies with zod because bad input crashed prod.")
+        self.assertIn("zod", self.edit("src/api/users.ts").get("additionalContext", ""))
+        self.assertNotIn("zod", self.edit("src/api/users.ts").get("additionalContext", ""))
+
+
+class Learn(Base):
+    def test_failure_then_fix_becomes_lesson(self):
+        self.ev(hooks.post_tool_use_failure, tool_name="Bash", tool_input={"command": "npm test"},
+                error="Exit code 1\nnpm ERR! Missing script: \"test\"")
+        out = self.ev(hooks.post_tool_use, tool_name="Bash", tool_input={"command": "pnpm test:unit"},
+                      tool_response={"stdout": "ok"})
+        self.assertIn("Learned", out["additionalContext"])
+        [r] = self.rules()
+        self.assertEqual(r["kind"], "lesson")
+        self.assertIn("pnpm test:unit", r["text"])
+        self.assertIn("Missing script", r["why"])
+        self.assertIn("pnpm test:unit", self.claude_md())
+
+    def test_unrelated_success_is_not_a_lesson(self):
+        self.ev(hooks.post_tool_use_failure, tool_name="Bash", tool_input={"command": "npm test"},
+                error="Exit code 1\nMissing script")
+        self.ev(hooks.post_tool_use, tool_name="Bash", tool_input={"command": "ls src"}, tool_response={})
+        self.assertEqual(self.rules(), [])
+
+
+class Clean(Base):
+    def test_contradiction_replaces_old_rule(self):
+        self.say("We use npm for everything because the CI image only has npm.")
+        self.say("From now on use pnpm instead of npm because CI now ships pnpm.")
+        rules = self.rules()
+        self.assertEqual(len(rules), 1, rules)
+        self.assertIn("pnpm", rules[0]["text"])
+        self.assertEqual(len(store.load_archive(self.root)), 1)
+        self.assertEqual(self.claude_md().count("nsit:begin"), 1)
+        self.assertNotIn("only has npm", self.claude_md())
+
+    def test_keeps_other_claude_md_lines(self):
+        open(os.path.join(self.root, "CLAUDE.md"), "w").write("# Demo\n\nHand-written line.\n")
+        self.say("Never use npm because it breaks the lockfile.")
+        self.say("Never use npm because it breaks the lockfile.")
+        md = self.claude_md()
+        self.assertIn("Hand-written line.", md)
+        self.assertEqual(md.count("nsit:begin"), 1)
+
+
+class Block(Base):
+    def test_second_break_is_blocked(self):
+        self.say("Never use npm because it breaks the lockfile.")
+        first = self.bash("npm install left-pad")
+        self.assertNotIn("permissionDecision", first)
+        self.assertIn("breaks project rule", first["additionalContext"])
+        second = self.bash("cd web && npm install")
+        self.assertEqual(second["permissionDecision"], "deny")
+        self.assertIn("lockfile", second["permissionDecisionReason"])
+        self.assertIsNone(self.bash("pnpm install").get("permissionDecision"))
+
+    def test_never_without_verb(self):
+        self.say("Let's always use pnpm, never npm, because npm keeps breaking our lockfile.")
+        [r] = self.rules()
+        self.assertEqual(r["text"], "Always use pnpm, never npm")
+        self.bash("npm install")
+        self.assertEqual(self.bash("npm --version")["permissionDecision"], "deny")
+        self.assertIsNone(self.bash("pnpm install").get("permissionDecision"))
+
+    def test_protected_path(self):
+        self.say("Don't touch src/checkout until the redesign is merged because Ana is rewriting it.")
+        self.edit("src/checkout/page.tsx")
+        self.assertEqual(self.edit("src/checkout/page.tsx")["permissionDecision"], "deny")
+        self.assertIsNone(self.bash("cat src/checkout/page.tsx").get("permissionDecision"))
+
+
+class Secrets(Base):
+    def test_nothing_secret_is_kept(self):
+        token = "sk-" + "ant-" + A30
+        self.say("Never commit the key %s to git because it is the prod key. Also the password is hunter2x." % token)
+        self.say("From now on always run with API_TOKEN=%s because staging needs it." % A30)
+        self.ev(hooks.post_tool_use_failure, tool_name="Bash",
+                tool_input={"command": "curl -H 'Authorization: Bearer %s' https://api.test/build" % A30},
+                error="Exit code 1\n401 Unauthorized token=%s" % A30)
+        self.ev(hooks.post_tool_use, tool_name="Bash",
+                tool_input={"command": "GITHUB_TOKEN=%s gh api build" % A30}, tool_response={})
+        kept = self.all_kept()
+        for s in (token, A30, "hunter2x"):
+            self.assertNotIn(s, kept)
+
+
+if __name__ == "__main__":
+    unittest.main()
