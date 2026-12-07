@@ -324,5 +324,24 @@ def write_state(root, name, value):
     os.replace(tmp, p)
 
 
+def read_json(root, name, default=None):
+    """A small JSON file kept in .nsit/ itself (persisted, unlike state/)."""
+    try:
+        with open(os.path.join(store_dir(root), name), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def write_json(root, name, value):
+    ensure_store(root)
+    p = os.path.join(store_dir(root), name)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(redact_obj(value), f, indent=1)
+        f.write("\n")
+    os.replace(tmp, p)
+
+
 def current_session(root):
     return (read_state(root, "session.json", {}) or {}).get("session_id")

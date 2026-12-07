@@ -58,7 +58,9 @@ def context_line(r):
 
 
 def block(rules):
-    active = [r for r in rules if r.get("status") == "active" and store.is_global(r)]
+    # Rules whose line a person wrote (or we rewrote in place) are already in CLAUDE.md: never repeat them.
+    active = [r for r in rules if r.get("status") == "active" and store.is_global(r)
+              and (r.get("source") or {}).get("origin") != "claude.md" and r.get("placed") != "CLAUDE.md"]
     if not active:
         return ""
     rules_ = [r for r in active if r.get("kind") == "rule"]
