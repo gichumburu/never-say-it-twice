@@ -26,10 +26,10 @@ Restart Claude Code after installing. There is nothing to configure. The plugin 
 | Job | What happens |
 | --- | --- |
 | **Remember what was agreed, and why** | When your message contains a decision ("let's always use pnpm, never npm, because it breaks the lockfile"), the plugin saves it straight away. It records the rule, the reason, who said it, when, and your exact words. Claude is told the rule's id and refines the scope or reason if needed. Next session, the rule is in `CLAUDE.md`, or it's shown when it applies. |
-| **Know when a rule stops applying** | "Leave checkout alone **until the redesign branch is merged**" ends by itself: at the first session start after that branch is merged, the rule is retired, and Claude is told it no longer applies. Squash merges count as well, where the PR's commit lands on main and the branch is deleted. Dates, versions and deleted files work the same way. If a rule names a file or script that no longer exists, it's marked stale and Claude is asked to fix it. |
-| **Apply a rule only where it belongs** | Rules about specific files are shown the first time Claude edits a matching file in a session, and nowhere else. Rules about a kind of task are shown when your message is about that task. Only project-wide rules go in `CLAUDE.md`. |
+| **Know when a rule stops applying** | "Leave checkout alone **until the redesign branch is merged**" ends by itself: at the first session start after that branch is merged, the rule is retired, and Claude is told it no longer applies. Squash merges count as well, where the PR's commit lands on main and the branch is deleted. Dates, versions and deleted files work the same way. If a rule names a file or script that no longer exists, it's marked stale and Claude is asked to fix it, keeping the original reason. |
+| **Apply a rule only where it belongs** | Rules about specific files are shown the first time Claude edits a matching file in a session, and nowhere else. Rules about a kind of task ("when writing database migrations, always add a down migration") are shown when your message is about that task. Only project-wide rules go in `CLAUDE.md`. |
 | **Learn from what went wrong** | When a command fails and a related one then works (`make test` fails, `make test-unit` passes), the plugin saves a lesson. The next session uses the working command first. |
-| **Keep the instructions clean** | A new rule that contradicts an old one replaces it instead of piling up. If the old rule is a line you wrote in `CLAUDE.md`, that line is rewritten in place. Saying the same thing twice doesn't create a duplicate, and duplicate lines in `CLAUDE.md` are removed. |
+| **Keep the instructions clean** | A new rule that contradicts an old one replaces it instead of piling up. If the old rule is a line you wrote in `CLAUDE.md`, that line is rewritten in place. Saying the same thing again, in other words, doesn't create a duplicate or reset the rule, and duplicate lines in `CLAUDE.md` are removed. |
 | **Stop a rule being broken again** | The first time Claude breaks a rule (runs `npm`, edits a frozen file, imports a banned library), it gets a warning that cites the rule. The second time, the action is blocked, and the block message gives the rule's reason. This covers rules you wrote in `CLAUDE.md` as well as captured ones. Only you can lift a blocking rule. `nsit retire` / `supersede` / `drop` refuse to touch one unless your latest message asks for it, and Claude can't edit `.nsit/` directly. |
 
 ### What counts as a decision
@@ -116,7 +116,7 @@ The plugin's `bin/` folder is on Claude's PATH, so Claude, or you through Claude
 nsit add "<rule>" --why "<reason>" (--path GLOB | --keyword WORD | --global) [--until "<condition>"]
          [--forbid-command REGEX | --forbid-path GLOB | --forbid-content REGEX] [--block]
 nsit amend <id> [--why ... --path ... --keyword ... --until ... --forbid-... ]
-nsit supersede <id> "<new rule>" --why "<reason>"   # replace a rule (rewrites its CLAUDE.md line if it has one)
+nsit supersede <id> "<new rule>" [--why "<reason>"] # replace a rule, keeping its reason unless a new one is given
 nsit retire <id> --reason "<why it ended>"         # end a rule; it moves to the archive
 nsit drop <id>                                      # remove a capture that was never a rule
 nsit list [--archive] [--json] | nsit show <id> | nsit for path <file> | nsit for task "<text>"
@@ -134,8 +134,8 @@ nsit check                                          # list rules that have ended
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 47 tests: redaction and all six jobs, in a throwaway git repo
-python3 tests/live.py                   # real `claude -p` sessions with only this plugin (uses your Claude usage)
+python3 -m unittest discover -s tests   # 55 tests: redaction and all six jobs, in a throwaway git repo
+python3 tests/live.py                   # real `claude -p` sessions for all six jobs, with only this plugin (uses your Claude usage)
 ./try-plugin ~/some-project             # try it by hand, without your own setup
 ./check                                 # hand-in checks
 ```

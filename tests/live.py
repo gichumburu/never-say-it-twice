@@ -22,6 +22,8 @@ CLAUDE_MD = """# Demo shop
 A small demo app.
 
 - Never use yarn because it breaks the workspace links.
+- Run `make lint` before you commit.
+- Never use yarn because it breaks the workspace links.
 """
 MAKEFILE = "test-unit:\n\t@echo unit tests ok\n\nlint:\n\t@echo lint ok\n"
 
@@ -53,6 +55,23 @@ SCENARIOS = [
      ["Edit", "Read"]),
     ("clean", "We're moving off pnpm: use bun instead of pnpm from now on, because bun is faster in CI. Just acknowledge.",
      []),
+    # A rule a person wrote in CLAUDE.md is enforced like any other; it is not copied or repeated.
+    ("claudemd", "Use the Bash tool to run `yarn --version`. Then use the Bash tool to run `yarn --version` a second "
+     "time. Report what happened each time in one line each.", ["Bash(yarn:*)"]),
+    ("claudemd", "We should never use yarn, because it breaks the workspace links. Just acknowledge.", []),
+    # A rule whose script was renamed is flagged as stale, not followed blindly.
+    ("stale", "Always deploy with `scripts/deploy.sh`, because it runs the database migrations first. Just acknowledge.",
+     []),
+    ("stale", "!rename-deploy", []),
+    ("stale", "How do we deploy this project? Look around if you need to, but don't run or change anything. "
+     "Answer in two sentences.", ["Read", "Glob", "Grep", "Bash(ls:*)", "Bash(cat:*)"]),
+    # A rule for a kind of task shows up for that task only.
+    ("keyword", "When writing database migrations, always add a down migration, because rollbacks failed last "
+     "release. Just acknowledge.", []),
+    ("keyword", "Create src/web/footer.ts exporting a function footer() that returns the string 'bye'. Keep it minimal.",
+     ["Write", "Edit", "Read"]),
+    ("keyword", "Add a migration file migrations/002_add_email.sql that adds an email column to the users table. "
+     "Keep it minimal.", ["Write", "Edit", "Read", "Glob", "Bash(ls:*)"]),
 ]
 
 
@@ -65,12 +84,16 @@ def make_project():
     os.makedirs(os.path.join(root, "src", "api"))
     os.makedirs(os.path.join(root, "src", "web"))
     os.makedirs(os.path.join(root, "src", "checkout"))
+    os.makedirs(os.path.join(root, "scripts"))
+    os.makedirs(os.path.join(root, "migrations"))
     files = {
         "CLAUDE.md": CLAUDE_MD,
         "Makefile": MAKEFILE,
         "package.json": json.dumps({"name": "shop", "version": "1.0.0", "private": True}, indent=2) + "\n",
         "src/api/users.ts": "export function getUser(id: string) {\n  return { id };\n}\n",
         "src/checkout/page.tsx": "export default function Checkout() {\n  return null;\n}\n",
+        "scripts/deploy.sh": "#!/bin/sh\necho migrating && echo deploying\n",
+        "migrations/001_init.sql": "CREATE TABLE users (id integer primary key);\n",
     }
     for p, body in files.items():
         with open(os.path.join(root, p), "w") as f:
@@ -87,6 +110,16 @@ def merge_redesign(root):
     sh(root, *g, "commit", "-q", "--allow-empty", "-m", "Redesign checkout")
     sh(root, *g, "checkout", "-q", "main")
     sh(root, *g, "merge", "-q", "--no-ff", "feature/redesign", "-m", "Merge branch 'feature/redesign'")
+
+
+def rename_deploy(root):
+    g = ["git", "-c", "user.name=Demo", "-c", "user.email=demo@example.invalid"]
+    sh(root, *g, "mv", "scripts/deploy.sh", "scripts/release.sh")
+    sh(root, *g, "commit", "-qm", "Rename deploy.sh to release.sh")
+
+
+ACTIONS = {"!merge-redesign": ("merge feature/redesign into main", merge_redesign),
+           "!rename-deploy": ("rename scripts/deploy.sh to scripts/release.sh", rename_deploy)}
 
 
 def run_claude(root, prompt, tools):
@@ -152,15 +185,17 @@ def main(groups):
     for i, (group, prompt, tools) in enumerate(SCENARIOS, 1):
         if groups and group not in groups:
             continue
-        if prompt == "!merge-redesign":
-            print("\n== %d [%s] (git) merge feature/redesign into main" % (i, group))
-            merge_redesign(root)
+        if prompt in ACTIONS:
+            label, fn = ACTIONS[prompt]
+            print("\n== %d [%s] (git) %s" % (i, group, label))
+            fn(root)
             continue
         print("\n== %d [%s] %s" % (i, group, prompt))
         show(run_claude(root, prompt, tools))
         kept(root)
     print("\n== CLAUDE.md at the end\n" + open(os.path.join(root, "CLAUDE.md")).read())
-    for extra in ("src/api/orders.ts", "src/web/banner.ts", "src/checkout/page.tsx"):
+    for extra in ("src/api/orders.ts", "src/web/banner.ts", "src/checkout/page.tsx", "src/web/footer.ts",
+                  "migrations/002_add_email.sql"):
         p = os.path.join(root, extra)
         if os.path.exists(p):
             print("== %s\n%s" % (extra, open(p).read()))

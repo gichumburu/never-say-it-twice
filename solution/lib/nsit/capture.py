@@ -52,6 +52,19 @@ _DONT_SPECIFIC_RE = re.compile(
     re.I)
 _VAGUE = {"anything", "it", "that", "this", "them", "those", "these", "everything", "something", "any", "more",
           "now", "here", "there", "yet", "stuff", "things", "me", "you", "again", "one", "code", "changes", "files"}
+# "When writing migrations, ..." / "For anything about payments, ..." / "In the billing code, ...":
+# the lead-in names the kind of task the rule is for.
+_SCOPE_LEAD = re.compile(
+    r"^\s*(?:(?:when(?:ever)?|while|if)\s+(?:you(?:'re| are)?\s+|we(?:'re| are)?\s+)?(?:writing|working on|"
+    r"touching|editing|adding|changing|doing|building|creating|making|handling|dealing with|updating|fixing)\s+"
+    r"(?P<a>[^,]{2,60})"
+    r"|for\s+(?:anything|everything|any work|work|any tasks?|tasks?|any changes?|changes|code)?\s*(?:about|on|"
+    r"involving|related to|touching|in)\s+(?P<b>[^,]{2,60})"
+    r"|(?:when(?:ever)?|before|after)\s+(?:you|we)\s+(?P<d>[a-z]+(?:\s+[a-z]+)?)"
+    r"|(?:in|inside|within)\s+(?:the\s+|our\s+)?(?P<c>[^,/]{2,40}?)\s+(?:code|module|service|area|package|domain)"
+    r"),\s*", re.I)
+_GENERIC = {"the", "a", "an", "any", "our", "your", "new", "code", "stuff", "work", "files", "file", "changes",
+            "things", "related", "anything", "everything", "tasks", "task", "logic", "parts", "bits"}
 _QUESTION_START = re.compile(r"^\s*(?:why|how|what|when|where|which|who|can|could|would|does|do you|did|is|are|should i|should we)\b", re.I)
 _WHY_SPLIT = re.compile(r"\s*(?:,|;|\s[-–—]+)?\s*\b(because|since|so that|as otherwise|otherwise|due to|the reason is|it'?s because)\b\s*", re.I)
 _NEXT_REASON = re.compile(r"^\s*(?:it|that|this|they|those|these|the reason|otherwise|because)\b", re.I)
@@ -91,7 +104,7 @@ def _sentences(text):
 
 def is_decision(sentence, has_reason_after=False):
     s = sentence.strip()
-    if not s or s.endswith("?") or _QUESTION_START.match(s):
+    if not s or s.endswith("?") or (_QUESTION_START.match(s) and not _SCOPE_LEAD.match(s)):
         return False
     if len(s) < 8 or len(s) > 400:
         return False
@@ -110,6 +123,23 @@ def is_decision(sentence, has_reason_after=False):
     return True
 
 
+def topic_keywords(sentence):
+    """'When writing database migrations, always ...' -> ['migration']: the task word the rule is for."""
+    m = _SCOPE_LEAD.match(sentence)
+    if not m:
+        return []
+    topic = m.group("a") or m.group("b") or m.group("c") or m.group("d") or ""
+    words = [w for w in re.findall(r"[a-z][\w-]+", topic.lower()) if w not in _GENERIC]
+    if not words:
+        return []
+    w = words[-1]
+    if w.endswith("ies") and len(w) > 4:
+        w = w[:-3] + "y"
+    elif w.endswith("s") and not w.endswith("ss") and len(w) > 3:
+        w = w[:-1]
+    return [w]
+
+
 def split_why(sentence):
     """'Use pnpm because npm breaks the lockfile' -> ('Use pnpm', 'npm breaks the lockfile')."""
     m = _WHY_SPLIT.search(sentence)
@@ -120,11 +150,22 @@ def split_why(sentence):
     return (rule, why) if why else (sentence, None)
 
 
+def _used_as_tool(sentence, path):
+    return bool(re.search(r"\b(?:with|using|use|run|running|via|through|call|calling|execute)\s+(?:the\s+)?`?"
+                          + re.escape(path), sentence, re.I))
+
+
+_MODAL = re.compile(r"^(?:we|you)\s+(?:should|must|need to|have to|ought to)\s+"
+                    r"(?=(?:always|never|not|use|run|avoid|keep|leave|stick|prefer)\b)", re.I)
+
+
 def _clean(text):
     t = re.sub(r"^[^:`/]{3,40}:\s+(?=\S)", "", text.strip()) if re.match(r"^[^:`/]{3,40}:\s", text.strip()) \
         and not re.match(r"^\s*(?:always|never|don'?t|do not|use|leave|keep)\b", text.strip(), re.I) else text.strip()
     t = _LEAD.sub("", t)
     t = _LEAD.sub("", t)
+    t = _MODAL.sub("", t.strip())
+    t = re.sub(r"^not\s+", "never ", t, flags=re.I)
     t = t.strip()
     return t[:1].upper() + t[1:] if t else t
 
@@ -206,7 +247,8 @@ def paths_for_things(root, names, limit=4):
             parts = f.split("/")
             for i, seg in enumerate(parts):
                 stem = seg.split(".")[0].lower()
-                if stem == name or stem.replace("-", "").replace("_", "") == name.replace("-", ""):
+                if stem in (name, name + "s", name + "es") or \
+                        stem.replace("-", "").replace("_", "") == name.replace("-", ""):
                     hits.add("/".join(parts[: i + 1]) + ("/**" if i < len(parts) - 1 else ""))
                     break
         hits = sorted(hits, key=len)
@@ -377,16 +419,24 @@ def draft_from_sentence(sentence, next_sentence, root, session_id, who, quote=No
         why = "Not stated by the user."
         why_source = "not_stated"
     text = _clean(text)
-    paths = [as_glob(root, p) for p in extract_paths(sentence)]
+    found = extract_paths(sentence)
+    tools = [p for p in found if _used_as_tool(sentence, p)]
+    paths = [as_glob(root, p) for p in found if p not in tools]
     keywords = []
-    if not paths:
+    topic = topic_keywords(sentence) if not paths else []
+    if topic:
+        # A rule for a kind of task: shown when a prompt is about it, and on edits to matching files.
+        keywords = topic
+        paths = paths_for_things(root, topic)
+    elif not paths and not tools:
         names = things(sentence)
         paths = paths_for_things(root, names)
         keywords = names if not paths else []
     forbid = parse_forbid(sentence, root)
     # A "leave X alone" rule is scoped to X; a "never use npm" rule is project-wide.
     scope_paths = paths if not (forbid and "command" in forbid and not forbid.get("paths")) else []
-    scope = {"paths": scope_paths, "keywords": keywords if scope_paths == [] and not forbid else [], "tools": []}
+    scope = {"paths": scope_paths, "keywords": keywords if (topic or scope_paths == []) and not forbid else [],
+             "tools": []}
     if forbid and forbid.get("paths"):
         scope["paths"] = forbid["paths"]
     rule = store.make_rule(

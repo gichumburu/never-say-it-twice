@@ -93,6 +93,18 @@ class ClaudeMd(Base):
         self.assertEqual(denied["permissionDecision"], "deny")
         self.assertIn("workspace links", denied["permissionDecisionReason"])
 
+    def test_restating_a_written_rule_keeps_it(self):
+        self.start()
+        self.bash("yarn install")
+        self.assertEqual(self.bash("yarn install")["permissionDecision"], "deny")
+        out = self.say("We should never use yarn, because it breaks the workspace links.")
+        self.assertIn("already known", out["additionalContext"])
+        [yarn] = self.by_text("yarn")
+        self.assertEqual(yarn["source"]["origin"], "claude.md")
+        self.assertEqual(yarn["enforcement"], "block")
+        self.assertEqual(store.load_archive(self.root), [])
+        self.assertIn("- Never use yarn because it breaks the workspace links.", self.claude_md())
+
     def test_line_removed_when_rule_ends(self):
         self.write_md(CLAUDE_MD + "\n- Don't touch src/checkout until the redesign branch is merged.\n")
         git(self.root, "commit", "-qam", "freeze checkout")

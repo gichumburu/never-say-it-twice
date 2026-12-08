@@ -244,6 +244,46 @@ class Scope(Base):
         self.assertIn("zod", self.edit("src/api/users.ts").get("additionalContext", ""))
         self.assertNotIn("zod", self.edit("src/api/users.ts").get("additionalContext", ""))
 
+    def test_task_rule_shows_only_for_that_kind_of_task(self):
+        out = self.say("When writing database migrations, always add a down migration, "
+                       "because rollbacks failed last release.")
+        [r] = self.rules()
+        self.assertEqual(r["scope"]["keywords"], ["migration"])
+        self.assertNotIn("down migration", self.claude_md())
+        self.session = "s2"
+        self.start()
+        self.assertNotIn("down migration", self.say("Create the footer component.").get("additionalContext") or "")
+        self.assertIn("down migration", self.say("Add a migration for the email column.")["additionalContext"])
+
+    def test_script_to_use_is_not_the_scope(self):
+        self.say("Always deploy with `scripts/deploy.sh`, because it runs the database migrations first.")
+        [r] = self.rules()
+        self.assertEqual(r["text"], "Always deploy with `scripts/deploy.sh`")
+        self.assertTrue(store.is_global(r))
+        self.assertEqual(r["anchors"], ["scripts/deploy.sh"])
+
+    def test_stale_fix_keeps_the_reason(self):
+        import contextlib
+        import io
+        from nsit import cli
+        self.say("Always deploy with `scripts/deploy.sh`, because it runs the database migrations first.")
+        [r] = self.rules()
+        os.rename(os.path.join(self.root, "scripts/deploy.sh"), os.path.join(self.root, "scripts/release.sh"))
+        self.session = "s2"
+        self.assertIn("keeps the original reason", self.start()["additionalContext"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["supersede", r["id"], "Always deploy with `scripts/release.sh`"])
+        [new] = self.rules()
+        self.assertEqual(new["why"], "it runs the database migrations first")
+        self.assertTrue(store.is_global(new))
+
+    def test_task_lead_is_not_a_question(self):
+        self.say("For anything about payments, always log the request id, because support traces refunds with it.")
+        [r] = self.rules()
+        self.assertEqual(r["scope"]["keywords"], ["payment"])
+        self.say("When will this ever work?")
+        self.assertEqual(len(self.rules()), 1)
+
 
 class Learn(Base):
     def test_failure_then_fix_becomes_lesson(self):

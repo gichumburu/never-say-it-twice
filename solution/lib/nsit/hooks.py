@@ -110,7 +110,8 @@ def session_start(inp):
         lines += ["- %s: %s (%s)" % (r["id"], r["text"], why) for r, why in ended]
     if stale:
         lines.append("These rules have gone stale because the code moved. Check the code and fix each one now "
-                     "(nsit supersede <id> \"<corrected rule>\" --why \"...\", or nsit retire <id> --reason \"...\"):")
+                     "(nsit supersede <id> \"<corrected rule>\", which keeps the original reason, or "
+                     "nsit retire <id> --reason \"...\" if it no longer applies):")
         lines += ["- %s: %s (%s)" % (r["id"], r["text"], why) for r, why in stale]
     lines.append("When the person makes a decision, states a convention or corrects you, it is recorded "
                  "automatically; you will be told the id and can refine it. " + USAGE)
@@ -118,6 +119,28 @@ def session_start(inp):
 
 
 # ---------------------------------------------------------------- UserPromptSubmit
+
+def _bare(text):
+    return re.sub(r"\W+", " ", text.lower()).strip()
+
+
+def _find_same(rules, draft):
+    """An active rule the draft only restates: it forbids the same thing, or says the same words."""
+    target = ((draft.get("forbid") or {}).get("target") or "").lower()
+    bare = _bare(draft["text"])
+    for r in rules:
+        if r.get("status") not in ("active", "stale") or r["id"] == draft["id"] or r.get("kind") != "rule":
+            continue
+        rf = r.get("forbid") or {}
+        if target and (rf.get("target") or "").lower() == target \
+                and bool(rf.get("command")) == bool((draft.get("forbid") or {}).get("command")):
+            return r
+        old = _bare(r["text"])
+        if len(old.split()) >= 3 and len(bare.split()) >= 3 and (old in bare or bare in old) \
+                and (r.get("scope") or {}).get("paths") == (draft.get("scope") or {}).get("paths"):
+            return r
+    return None
+
 
 def _find_superseded(rules, draft):
     """An active rule the new draft contradicts or restates differently. Newest wins."""
@@ -172,6 +195,12 @@ def user_prompt_submit(inp):
 
     recorded = []
     for d in capture.drafts_from_prompt(prompt, root, session):
+        same = _find_same(rules, d)
+        if same:
+            if same.get("why_source") == "not_stated" and d.get("why_source") == "stated":
+                same = store.update(root, same["id"], lambda x, w=d["why"]: x.update(why=w, why_source="stated"))
+            recorded.append((same, False, []))
+            continue
         old = _find_superseded(rules, d)
         if old:
             d["supersedes"] = old["id"]

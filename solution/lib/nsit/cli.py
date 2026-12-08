@@ -165,6 +165,9 @@ def cmd_supersede(args, root):
     old = store.find(store.load(root), args.id)
     if not old:
         sys.exit("nsit: no active rule " + args.id)
+    if not args.why:
+        args.why = old["why"]
+        args.why_inferred = old.get("why_source") == "inferred"
     if not (args.path or args.keyword or args.tool or args.global_):
         # keep the old rule's scope unless a new one is given
         args.path = old["scope"].get("paths") or None
