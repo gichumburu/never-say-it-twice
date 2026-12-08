@@ -128,13 +128,13 @@ nsit check                                          # list rules that have ended
 ## Limits
 
 - Capture works by pattern matching, not a model. Unusual phrasing can be missed, and Claude can always record it with `nsit add`.
-- Replacing a rule that holds two decisions ("Always use pnpm, never npm") replaces both.
+- A sentence that holds two decisions is split in two only for the "use X, never Y" shape ("Always use pnpm, never npm"). Other compound sentences stay one rule, and replacing it replaces both halves.
 - Only the project's top-level `CLAUDE.md` is read and edited.
 
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 44 tests: redaction and all six jobs, in a throwaway git repo
+python3 -m unittest discover -s tests   # 47 tests: redaction and all six jobs, in a throwaway git repo
 python3 tests/live.py                   # real `claude -p` sessions with only this plugin (uses your Claude usage)
 ./try-plugin ~/some-project             # try it by hand, without your own setup
 ./check                                 # hand-in checks
