@@ -11,6 +11,7 @@ from . import capture, claudemd, expiry, render, scope, store
 from .redact import redact
 
 ESCALATE_AFTER = 1  # a rule broken this many times before gets blocked on the next try
+UNUSED_AFTER = 15  # sessions a file or task rule may go without coming up before it is retired as unused
 FAILURE_WINDOW_S = 30 * 60
 DIAGNOSTIC = {"ls", "cat", "cd", "echo", "pwd", "which", "type", "grep", "rg", "find", "head", "tail", "less", "wc",
               "git", "env", "printenv", "true", "sleep", "date", "file", "stat", "tree", "command", "whoami", "jq"}
@@ -25,7 +26,8 @@ USAGE = (
     "Record a decision: nsit add \"<rule>\" --why \"<reason>\" (--path GLOB | --keyword WORD | --global) "
     "[--until \"<condition>\"] [--forbid-command REGEX | --forbid-path GLOB | --forbid-content REGEX]. "
     "Fix one: nsit amend <id> ...; replace one: nsit supersede <id> \"<new rule>\" --why \"...\"; "
-    "end one: nsit retire <id> --reason \"...\"; list: nsit list.")
+    "end one: nsit retire <id> --reason \"...\"; bring one back from the archive: nsit restore <id>; "
+    "list: nsit list.")
 
 
 def _out(event, context=None, **extra):
@@ -45,8 +47,47 @@ def _shown(root, session):
 def _mark_shown(root, session, ids):
     if not ids:
         return
-    s = _shown(root, session) | set(ids)
-    store.write_state(root, "shown-%s.json" % (session or "x"), sorted(s))
+    before = _shown(root, session)
+    store.write_state(root, "shown-%s.json" % (session or "x"), sorted(before | set(ids)))
+    store.mark_used(root, set(ids) - before)
+
+
+def _can_go_unused(r):
+    """Only rules for specific files or tasks that guard nothing: the rest matter by being there."""
+    return (r.get("status") == "active" and r.get("kind") == "rule" and not store.is_global(r)
+            and not r.get("forbid") and not r.get("expires_when") and r.get("enforcement") != "block"
+            and not int(r.get("violations") or 0) and (r.get("source") or {}).get("origin") != "claude.md"
+            and r.get("placed") != "CLAUDE.md")
+
+
+def _retire_unused(root, session, source):
+    """Once per new session: age each file/task rule that did not come up, retire it after the limit."""
+    if source not in ("startup", "clear", None):
+        return []
+    last = store.read_state(root, "idle_counted.json", {}) or {}
+    if session and last.get("session") == session:
+        return []
+    store.write_state(root, "idle_counted.json", {"session": session})
+    cfg = store.read_json(root, "config.json", {}) or {}
+    try:
+        limit = int(cfg.get("retire_unused_after_sessions", UNUSED_AFTER))
+    except (TypeError, ValueError):
+        limit = UNUSED_AFTER
+    if limit <= 0:
+        return []
+    out = []
+    for r in store.load(root):
+        if not _can_go_unused(r):
+            continue
+        r = store.update(root, r["id"], lambda x: x.update(idle_sessions=int(x.get("idle_sessions") or 0) + 1))
+        if r["idle_sessions"] >= limit:
+            last = ("last used %s" % render.short_date(r["last_used"]) if r.get("last_used")
+                    else "never used since it was agreed on %s" % render.short_date(r.get("when")))
+            old = store.retire(root, r["id"], "unused: did not come up in %d sessions (%s)"
+                               % (r["idle_sessions"], last), status="unused")
+            claudemd.after_retire(root, [old])
+            out.append(old)
+    return out
 
 
 def _tokens(text):
@@ -92,6 +133,7 @@ def session_start(inp):
             stale.append((r, why_stale))
         elif r.get("status") == "stale":
             store.update(root, r["id"], lambda x: (x.update(status="active"), x.pop("stale_reason", None)))
+    unused = _retire_unused(root, session, inp.get("source"))
     rules = store.load(root)
     render.write_claude_md(root, rules)
 
@@ -113,6 +155,10 @@ def session_start(inp):
                      "(nsit supersede <id> \"<corrected rule>\", which keeps the original reason, or "
                      "nsit retire <id> --reason \"...\" if it no longer applies):")
         lines += ["- %s: %s (%s)" % (r["id"], r["text"], why) for r, why in stale]
+    if unused:
+        lines.append("These rules never came up for a long time, so they were retired as unused and moved to the "
+                     "archive. Tell the person in one line; if they say one still matters, run `nsit restore <id>`:")
+        lines += ["- %s: %s (%s)" % (r["id"], r["text"], r["retired_reason"]) for r in unused]
     lines.append("When the person makes a decision, states a convention or corrects you, it is recorded "
                  "automatically; you will be told the id and can refine it. " + USAGE)
     return _out("SessionStart", "\n".join(lines))

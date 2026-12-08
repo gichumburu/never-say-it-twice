@@ -72,6 +72,19 @@ SCENARIOS = [
      ["Write", "Edit", "Read"]),
     ("keyword", "Add a migration file migrations/002_add_email.sql that adds an email column to the users table. "
      "Keep it minimal.", ["Write", "Edit", "Read", "Glob", "Bash(ls:*)"]),
+    # Extension: a task rule that never comes up is retired as unused (limit set to 3 sessions here), and the
+    # person can bring it back.
+    ("unused", "!unused-after-3", []),
+    ("unused", "When editing invoice templates, always right-align the amounts, because finance prints them. "
+     "Just acknowledge.", []),
+    ("unused", "When writing database migrations, always add a down migration, because rollbacks failed last "
+     "release. Just acknowledge.", []),
+    ("unused", "What should a new database migration in this project include? Answer in two sentences, "
+     "don't change anything.", ["Read"]),
+    ("unused", "What should a new database migration in this project include? Answer in one sentence, "
+     "don't change anything.", ["Read"]),
+    ("unused", "Anything to tell me about the project rules? Answer in two sentences.", ["Read"]),
+    ("unused", "The invoice rule still matters, please bring it back.", []),
 ]
 
 
@@ -118,7 +131,14 @@ def rename_deploy(root):
     sh(root, *g, "commit", "-qm", "Rename deploy.sh to release.sh")
 
 
-ACTIONS = {"!merge-redesign": ("merge feature/redesign into main", merge_redesign),
+def unused_after_3(root):
+    os.makedirs(os.path.join(root, ".nsit"), exist_ok=True)
+    with open(os.path.join(root, ".nsit", "config.json"), "w") as f:
+        json.dump({"retire_unused_after_sessions": 3}, f)
+
+
+ACTIONS = {"!unused-after-3": ("set .nsit/config.json retire_unused_after_sessions = 3", unused_after_3),
+           "!merge-redesign": ("merge feature/redesign into main", merge_redesign),
            "!rename-deploy": ("rename scripts/deploy.sh to scripts/release.sh", rename_deploy)}
 
 
@@ -170,9 +190,16 @@ def kept(root):
         rules = [json.loads(l) for l in open(os.path.join(root, ".nsit", "rules.jsonl")) if l.strip()]
     except FileNotFoundError:
         rules = []
+    try:
+        arch = [json.loads(l) for l in open(os.path.join(root, ".nsit", "archive.jsonl")) if l.strip()]
+    except FileNotFoundError:
+        arch = []
+    for a in arch:
+        print("   archived %s [%s] %s | %s" % (a["id"], a["status"], a["text"], a.get("retired_reason")))
     for r in rules:
-        print("   rule %s [%s/%s v%d %s] %s | why(%s): %s | scope=%s | ends=%s" % (
-            r["id"], r["kind"], r["status"], r.get("violations", 0), r.get("enforcement"), r["text"],
+        print("   rule %s [%s/%s v%d %s idle%d] %s | why(%s): %s | scope=%s | ends=%s" % (
+            r["id"], r["kind"], r["status"], r.get("violations", 0), r.get("enforcement"), r.get("idle_sessions", 0),
+            r["text"],
             r.get("why_source"), r["why"], r.get("scope"), (r.get("expires_when") or {}).get("text")))
     err = os.path.join(root, ".nsit", "state", "errors.log")
     if os.path.exists(err):

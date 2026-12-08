@@ -290,6 +290,44 @@ def retire(root, rid, reason, status="retired"):
         return r
 
 
+def mark_used(root, ids):
+    """A rule came up (shown for its files or task): it still matters."""
+    ids = set(ids or [])
+    if not ids:
+        return
+    with locked(root):
+        rules = load(root)
+        hit = [r for r in rules if r["id"] in ids]
+        for r in hit:
+            r["uses"] = int(r.get("uses") or 0) + 1
+            r["last_used"] = now_iso()
+            r["idle_sessions"] = 0
+        if hit:
+            save(root, rules)
+
+
+def restore(root, rid):
+    """Bring an archived rule back (the newest archive entry with that id)."""
+    with locked(root):
+        arch = load_archive(root)
+        idx = [i for i, a in enumerate(arch) if a["id"] == rid]
+        if not idx:
+            raise StoreError("no archived rule " + rid)
+        if find(load(root), rid):
+            raise StoreError(rid + " is already active")
+        r = dict(arch[idx[-1]])
+        if r.get("status") == "superseded":
+            raise StoreError("%s was replaced by a newer rule; to go back, use nsit supersede on that rule" % rid)
+        for k in ("retired_reason", "retired_when", "supersedes", "stale_reason"):
+            r.pop(k, None)
+        r.update(status="active", idle_sessions=0, restored_when=now_iso())
+        validate(r)
+        save(root, load(root) + [r])
+        del arch[idx[-1]]
+        _write_jsonl(os.path.join(store_dir(root), ARCHIVE), arch)
+        return r
+
+
 def drop(root, rid):
     """Remove a draft that was never a rule (a false positive). Not archived."""
     with locked(root):

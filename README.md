@@ -44,6 +44,15 @@ It doesn't capture questions, or instructions that are only about the current re
 
 If a capture is wrong, Claude removes it with `nsit drop <id>`.
 
+## Extension: retire rules that never matter
+
+A rule for specific files or a kind of task that never comes up is noise, so the plugin retires it.
+- **What counts as used:** each time a rule is shown because its files were touched or its task came up, it records `uses`, `last_used` and resets `idle_sessions`.
+- **When it's retired:** at the start of each new session, file and task rules that didn't come up get one session older. After 15 sessions without coming up, the rule moves to the archive with status `unused` and a reason ("did not come up in 15 sessions (last used 2026-12-01)"). Claude is told, and tells you.
+- **What is never retired this way:** project-wide rules, rules that catch or block something, rules with an end condition, rules that were broken, and lines you wrote in `CLAUDE.md`. These matter by being there.
+- **Bringing one back:** `nsit restore <id>` puts it back as it was, with its reason and author.
+- **Changing the limit:** set `{"retire_unused_after_sessions": 30}` in `.nsit/config.json`, or `0` to turn it off.
+
 ## What it writes, and where
 
 Everything stays inside the project folder. Nothing is written to your home folder or sent anywhere.
@@ -51,7 +60,8 @@ Everything stays inside the project folder. Nothing is written to your home fold
 | Path | What | Commit it? |
 | --- | --- | --- |
 | `.nsit/rules.jsonl` | Active rules and lessons, one JSON object per line. This is the source of truth. | Yes, to share the memory with your team. |
-| `.nsit/archive.jsonl` | Rules that ended, were replaced or were retired, each with the reason and date. | Yes |
+| `.nsit/archive.jsonl` | Rules that ended, were replaced, were retired or went unused, each with the reason and date. | Yes |
+| `.nsit/config.json` | Optional settings you write yourself; today only `retire_unused_after_sessions`. | Yes |
 | `.nsit/ignore.json` | `CLAUDE.md` lines you marked as not being rules (`nsit drop`). | Yes |
 | `.nsit/.gitignore` | Keeps `state/` out of git. | Yes |
 | `.nsit/state/` | Per-session scratch files: which rules were already shown, recent failed commands, a lock file, and `errors.log` if a hook fails. Safe to delete. | No (ignored) |
@@ -60,7 +70,7 @@ Everything stays inside the project folder. Nothing is written to your home fold
 ### One record
 
 ```json
-{"id": "r-a07b1c7", "kind": "rule", "text": "Always use pnpm, never npm",
+{"id": "r-0c537a3", "kind": "rule", "text": "Never use npm",
  "why": "npm keeps breaking our lockfile", "why_source": "stated",
  "who": "user (Ada)", "when": "2026-12-07T14:03:15Z",
  "source": {"origin": "prompt", "session": "a7908414-…", "quote": "Let's always use pnpm, never npm, because npm keeps breaking our lockfile."},
@@ -76,6 +86,7 @@ Everything stays inside the project folder. Nothing is written to your home fold
 - **`id`:** comes from the rule's text, so the same decision always gets the same id.
 - **`source.origin`:** `prompt` (you said it), `cli` (Claude recorded it), `claude.md` (a line you wrote) or `failure` (a lesson).
 - **`who`:** for rules you state, this is "user" plus your `git config user.name`. For lines in `CLAUDE.md`, it's the author from `git blame`.
+- **`uses`, `last_used`, `idle_sessions`:** appear on file and task rules once they are shown or a session passes; see the extension above.
 
 ### Secrets
 
@@ -95,7 +106,7 @@ The plugin never reads `.env` files. `tests/test_redact.py` and `tests/test_jobs
 
 | Hook | Does |
 | --- | --- |
-| `SessionStart` | Reads the rule-like lines in `CLAUDE.md` into the store, ends expired rules and flags stale ones, rewrites the managed block, and gives Claude a short summary. |
+| `SessionStart` | Reads the rule-like lines in `CLAUDE.md` into the store, ends expired rules, flags stale ones, retires unused ones, rewrites the managed block, and gives Claude a short summary. |
 | `UserPromptSubmit` | Captures decisions in your message, replaces contradicted rules, counts a broken rule when you complain ("I told you not to…"), and shows rules for the task you describe. |
 | `PreToolUse` (Edit, Write, MultiEdit, NotebookEdit, Bash) | Shows rules for the file being touched. Warns on the first break of a rule and denies the second. |
 | `PostToolUseFailure` (Bash) | Remembers the failed command and its error for a short while. |
@@ -120,6 +131,7 @@ nsit supersede <id> "<new rule>" [--why "<reason>"] # replace a rule, keeping it
 nsit retire <id> --reason "<why it ended>"         # end a rule; it moves to the archive
 nsit drop <id>                                      # remove a capture that was never a rule
 nsit list [--archive] [--json] | nsit show <id> | nsit for path <file> | nsit for task "<text>"
+nsit restore <id>                                   # bring a retired or unused rule back from the archive
 nsit check                                          # list rules that have ended or gone stale
 ```
 
@@ -134,7 +146,7 @@ nsit check                                          # list rules that have ended
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 55 tests: redaction and all six jobs, in a throwaway git repo
+python3 -m unittest discover -s tests   # 60 tests: redaction and all six jobs, in a throwaway git repo
 python3 tests/live.py                   # real `claude -p` sessions for all six jobs, with only this plugin (uses your Claude usage)
 ./try-plugin ~/some-project             # try it by hand, without your own setup
 ./check                                 # hand-in checks
