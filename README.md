@@ -19,6 +19,13 @@ Or add the marketplace first, then install from it:
 /plugin install never-say-it-twice@never-say-it-twice
 ```
 
+Or install from a clone, from a terminal:
+
+```
+git clone https://github.com/gichumburu/never-say-it-twice.git
+claude plugin install never-say-it-twice --marketplace ./never-say-it-twice
+```
+
 Restart Claude Code after installing. There is nothing to configure. The plugin starts working in the next session of any project.
 
 ## What it does
