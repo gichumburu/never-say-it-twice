@@ -194,9 +194,12 @@ def user_prompt_submit(inp):
             lines.append(line)
         needs = [r for r, c, _ in recorded if r.get("why_source") == "not_stated"]
         lines.append(
-            "Refine these now, before other work, without asking the person: if one is not a lasting rule run "
-            "`nsit drop <id>`; if its scope is wrong run `nsit amend <id> --path GLOB` (files it applies to) or "
-            "`--keyword WORD` or `--global`." +
+            "The scope, end condition and what each rule catches are shown above and already set: do not set them "
+            "again. Change only what is wrong or missing, without asking the person: if one is not a lasting rule "
+            "run `nsit drop <id>`; if its scope is wrong run `nsit amend <id> --path GLOB` (files it applies to) or "
+            "`--keyword WORD` or `--global`; if it says when it ends but shows no end condition, add `--until`; "
+            "if it forbids something but shows nothing it catches, add `--forbid-command`/`--forbid-path`. "
+            "If nothing is wrong, do nothing." +
             (" No reason was given for %s: infer the most likely reason from the conversation and run "
              "`nsit amend <id> --why \"...\" --why-inferred`." % ", ".join(r["id"] for r in needs) if needs else ""))
 

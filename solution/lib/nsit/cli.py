@@ -144,12 +144,20 @@ def cmd_amend(args, root):
             r["enforcement"] = "block"
         if args.lesson:
             r["kind"] = "lesson"
-        r.pop("draft", None)
         if r.get("status") == "stale":
             r["status"] = "active"
             r.pop("stale_reason", None)
+    before = store.find(store.load(root), args.id)
     rule = store.update(root, args.id, fn)
-    _finish(root, rule, "amended " + rule["id"])
+    if before is not None and _same(before, rule):
+        _finish(root, rule, "nothing changed: %s already has that" % rule["id"])
+    else:
+        _finish(root, rule, "amended " + rule["id"])
+
+
+def _same(a, b):
+    skip = ("updated",)
+    return {k: v for k, v in a.items() if k not in skip} == {k: v for k, v in b.items() if k not in skip}
 
 
 def cmd_supersede(args, root):

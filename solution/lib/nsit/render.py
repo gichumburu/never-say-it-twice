@@ -43,6 +43,28 @@ def scope_summary(r):
     return "; ".join(bits) or "whole project"
 
 
+def ends_summary(r):
+    ew = r.get("expires_when")
+    if not ew:
+        return None
+    what = re.sub(r"^(?:until|till|unless)\s+", "", str(ew.get("text") or ew.get("value")), flags=re.I)
+    if ew.get("type") == "condition":
+        return "ends when %s (not checkable, ask the person)" % what
+    return "ends when %s (checked by itself at session start)" % what
+
+
+def blocks_summary(r):
+    f = r.get("forbid") or {}
+    bits = []
+    if f.get("command"):
+        bits.append("commands using `%s`" % (f.get("target") or f["command"]))
+    if f.get("paths"):
+        bits.append("edits to " + ", ".join(f["paths"]))
+    if f.get("content"):
+        bits.append("writing `%s`" % (f.get("target") or f["content"]))
+    return ("catches " + " and ".join(bits)) if bits else None
+
+
 def context_line(r):
     """Fuller form for injected context: includes source and scope."""
     line = rule_line(r, with_meta=False)[2:]
@@ -52,6 +74,9 @@ def context_line(r):
         r["id"], r.get("who") or "?", short_date(r.get("when")), scope_summary(r))
     if quote and src.get("origin") == "prompt":
         meta += ', said as "%s"' % quote[:160]
+    for extra in (ends_summary(r), blocks_summary(r)):
+        if extra:
+            meta += ", " + extra
     if r.get("violations"):
         meta += ", broken %d time(s)" % r["violations"]
     return "%s (%s)" % (line, meta)

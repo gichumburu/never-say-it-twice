@@ -1,8 +1,8 @@
 """Spot decisions in what the person says and turn them into draft rules.
 
 Pure pattern matching, no model call: the same prompt always gives the same
-draft, so repeated runs behave the same. Claude refines the draft afterwards
-with `nsit amend`.
+draft, so repeated runs behave the same. Claude fixes what pattern matching
+got wrong with `nsit amend`.
 """
 import datetime
 import os
@@ -399,7 +399,6 @@ def draft_from_sentence(sentence, next_sentence, root, session_id, who, quote=No
         expires_when=parse_until(sentence),
         anchors=existing_anchors(root, extract_anchors(sentence)),
         forbid=forbid,
-        draft=True,
     )
     return rule
 
