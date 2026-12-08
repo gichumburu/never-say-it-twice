@@ -261,6 +261,24 @@ def parse_until(sentence):
     return {"type": "condition", "value": cond, "text": "until " + cond}
 
 
+_NOT_SUBCOMMAND = {"from", "for", "now", "here", "there", "anymore", "because", "since", "so", "when", "as", "in", "on",
+                   "at", "to", "and", "or", "but", "everywhere", "again", "please", "going", "which", "that", "it",
+                   "any", "more", "ever", "too", "instead", "then", "if", "unless", "until", "with", "by", "the",
+                   "without", "except", "outside", "inside", "this", "these", "those", "locally", "directly", "yourself"}
+
+
+def _trim_target(target):
+    """'pnpm from' -> 'pnpm', 'npm because' -> 'npm', but keep 'npm test' and 'git push --force'."""
+    words = target.strip().rstrip(".,;:").split()
+    keep = words[:1]
+    if words and words[0].lower() in KNOWN_COMMANDS:
+        for w in words[1:]:
+            if w.lower().strip(".,") in _NOT_SUBCOMMAND:
+                break
+            keep.append(w.rstrip(".,"))
+    return " ".join(keep)
+
+
 def _command_rx(cmd):
     words = [re.escape(w) for w in cmd.split()]
     return r"(?:^|[\s;&|(`])" + r"\s+".join(words) + r"(?=\s|$|;|&|\|)"
@@ -272,11 +290,12 @@ def parse_forbid(sentence, root):
     forbid = {}
     m = re.search(
         r"\b(?:don'?t|do not|never|stop|avoid|no more)\s+(?:ever\s+)?(?:use|using|run|running|call|calling|install|"
-        r"installing|import|importing)\s+`?([A-Za-z0-9@][\w@./:+-]*(?:\s+--?[\w-]+)?)`?",
+        r"installing|import|importing)\s+`?([A-Za-z0-9@][\w@./:+-]*(?:\s+(?:--?[\w@./:+=-]+|[a-z][\w:.-]*)){0,3})`?",
         s, re.I)
     target = m.group(1) if m else None
     if not target:
-        m = re.search(r"\buse\s+`?[\w@./:+-]+`?\s+instead of\s+`?([A-Za-z0-9@][\w@./:+-]*(?:\s+[\w:.-]+)?)`?", s, re.I)
+        m = re.search(r"\buse\s+.{1,40}?\s+instead of\s+`?([A-Za-z0-9@][\w@./:+-]*(?:\s+(?:--?[\w@./:+=-]+|[a-z][\w:.-]*)){0,3})`?",
+                      s, re.I)
         target = m.group(1) if m else None
     if not target:
         # "always use pnpm, never npm" / "use pnpm, not npm" / "no npm"
@@ -288,7 +307,7 @@ def parse_forbid(sentence, root):
         m = re.search(r"\bprefer\s+`?[\w@./:+-]+`?\s+(?:over|to)\s+`?([A-Za-z0-9@][\w@./:+-]*)`?", s, re.I)
         target = m.group(1) if m else None
     if target:
-        target = target.strip().rstrip(".,")
+        target = _trim_target(target)
         head = target.split()[0].lower()
         forbid["target"] = target
         if head in KNOWN_COMMANDS:
@@ -312,7 +331,37 @@ def parse_forbid(sentence, root):
     return forbid or None
 
 
-def draft_from_sentence(sentence, next_sentence, root, session_id, who):
+_COMPOUND_RE = re.compile(
+    r"^(?P<pos>.*?\b(?:always|use|prefer|run|stick (?:to|with)|go with)\b.*?)\s*(?:,|;|\s-+)\s*(?:and\s+|but\s+)?"
+    r"(?P<neg>(?:never|not|no|don'?t|do not)\b.+)$", re.I)
+_VERB_RE = re.compile(r"\b(use|run|call|install|import|add|prefer)\b", re.I)
+
+
+def split_compound(sentence):
+    """'Always use pnpm, never npm, because X' -> ['Always use pnpm because X', 'Never use npm because X'].
+
+    Each half can then be replaced or retired on its own.
+    """
+    text, why = split_why(sentence)
+    m = _COMPOUND_RE.match(text.strip().rstrip("."))
+    if not m:
+        return [sentence]
+    pos, neg = m.group("pos").strip(), m.group("neg").strip().rstrip(".,")
+    if len(pos.split()) < 2 or len(neg.split()) < 2 or "until" in neg.lower():
+        return [sentence]
+    # "never npm" / "not npm" -> "Never use npm", borrowing the verb from the first half.
+    nm = re.match(r"^(?:never|not|no)\s+(?!(?:use|using|run|running|call|install|import|add|touch|edit|commit|push)\b)(.+)$",
+                  neg, re.I)
+    if nm:
+        verb = _VERB_RE.search(pos)
+        neg = "never %s %s" % (verb.group(1).lower() if verb and verb.group(1).lower() != "prefer" else "use", nm.group(1))
+    elif re.match(r"^(?:not|no)\s+", neg, re.I):
+        neg = re.sub(r"^(?:not|no)\s+", "never ", neg, flags=re.I)
+    tail = (" because " + why) if why else ""
+    return [pos + tail, neg + tail]
+
+
+def draft_from_sentence(sentence, next_sentence, root, session_id, who, quote=None):
     text, why = split_why(sentence)
     why_source = "stated"
     if not why:
@@ -345,7 +394,7 @@ def draft_from_sentence(sentence, next_sentence, root, session_id, who):
         why=why,
         why_source=why_source,
         who=who,
-        source={"origin": "prompt", "session": session_id, "quote": redact(sentence)[:300]},
+        source={"origin": "prompt", "session": session_id, "quote": redact(quote or sentence)[:300]},
         scope=scope,
         expires_when=parse_until(sentence),
         anchors=existing_anchors(root, extract_anchors(sentence)),
@@ -364,8 +413,9 @@ def drafts_from_prompt(prompt, root, session_id):
         nxt = sents[i + 1] if i + 1 < len(sents) else None
         reason_next = bool(nxt and _NEXT_REASON.match(nxt) and not is_decision(nxt))
         if is_decision(s, has_reason_after=reason_next):
-            try:
-                out.append(draft_from_sentence(s, nxt, root, session_id, who))
-            except store.StoreError:
-                continue
+            for part in split_compound(s):
+                try:
+                    out.append(draft_from_sentence(part, nxt, root, session_id, who, quote=s))
+                except store.StoreError:
+                    continue
     return out

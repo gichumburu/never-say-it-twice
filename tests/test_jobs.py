@@ -78,11 +78,14 @@ class Remember(Base):
         self.start()
         out = self.say("Let's always use pnpm, never npm, because npm keeps breaking the lockfile.")
         self.assertIn("Recorded", out["additionalContext"])
-        [r] = self.rules()
-        self.assertEqual(r["why_source"], "stated")
-        self.assertIn("lockfile", r["why"])
-        self.assertTrue(r["who"].startswith("user"))
-        self.assertEqual(r["source"]["origin"], "prompt")
+        rules = self.rules()
+        self.assertEqual(sorted(r["text"] for r in rules), ["Always use pnpm", "Never use npm"])
+        for r in rules:
+            self.assertEqual(r["why_source"], "stated")
+            self.assertIn("lockfile", r["why"])
+            self.assertTrue(r["who"].startswith("user"))
+            self.assertEqual(r["source"]["origin"], "prompt")
+            self.assertIn("always use pnpm, never npm", r["source"]["quote"])
         self.session = "s2"
         self.start()
         self.assertIn("pnpm", self.claude_md())
@@ -225,7 +228,7 @@ class Learn(Base):
                 error="Exit code 127\nzsh: command not found: pnpm")
         self.ev(hooks.post_tool_use, tool_name="Bash", tool_input={"command": "npm install left-pad"},
                 tool_response={})
-        self.assertEqual([r["kind"] for r in self.rules()], ["rule"])
+        self.assertEqual([r["kind"] for r in self.rules()], ["rule", "rule"])
 
     def test_unrelated_success_is_not_a_lesson(self):
         self.ev(hooks.post_tool_use_failure, tool_name="Bash", tool_input={"command": "npm test"},
@@ -244,6 +247,17 @@ class Clean(Base):
         self.assertEqual(len(store.load_archive(self.root)), 1)
         self.assertEqual(self.claude_md().count("nsit:begin"), 1)
         self.assertNotIn("only has npm", self.claude_md())
+
+    def test_replacing_half_of_a_two_part_rule_keeps_the_other_half(self):
+        self.say("Let's always use pnpm, never npm, because npm keeps breaking our lockfile.")
+        self.say("Use bun instead of pnpm from now on, because bun is faster in CI.")
+        texts = sorted(r["text"] for r in self.rules())
+        self.assertIn("Never use npm", texts)
+        self.assertNotIn("Always use pnpm", texts)
+        self.assertTrue(any("bun" in t for t in texts), texts)
+        self.assertEqual([r["text"] for r in store.load_archive(self.root)], ["Always use pnpm"])
+        self.bash("npm install")
+        self.assertEqual(self.bash("npm install")["permissionDecision"], "deny")
 
     def test_keeps_other_claude_md_lines(self):
         open(os.path.join(self.root, "CLAUDE.md"), "w").write("# Demo\n\nHand-written line.\n")
@@ -288,11 +302,26 @@ class Block(Base):
 
     def test_never_without_verb(self):
         self.say("Let's always use pnpm, never npm, because npm keeps breaking our lockfile.")
-        [r] = self.rules()
-        self.assertEqual(r["text"], "Always use pnpm, never npm")
+        self.assertEqual(sorted(r["text"] for r in self.rules()), ["Always use pnpm", "Never use npm"])
         self.bash("npm install")
         self.assertEqual(self.bash("npm --version")["permissionDecision"], "deny")
         self.assertIsNone(self.bash("pnpm install").get("permissionDecision"))
+
+    def test_instead_of_blocks_only_the_old_tool(self):
+        self.say("Use bun instead of pnpm from now on, because bun is faster in CI.")
+        [r] = self.rules()
+        self.assertEqual(r["forbid"]["target"], "pnpm")
+        self.bash("pnpm install")
+        self.assertEqual(self.bash("pnpm add zod")["permissionDecision"], "deny")
+        self.assertIsNone(self.bash("bun install").get("permissionDecision"))
+
+    def test_multi_word_command_target(self):
+        self.say("Don't ever use git push --force, because it rewrote main last week.")
+        [r] = self.rules()
+        self.assertEqual(r["forbid"]["target"], "git push --force")
+        self.assertIsNone(self.bash("git status").get("permissionDecision"))
+        self.assertIsNone(self.bash("git push origin feat").get("permissionDecision"))
+        self.assertIn("breaks project rule", self.bash("git push --force origin main")["additionalContext"])
 
     def test_protected_path(self):
         self.say("Don't touch src/checkout until the redesign is merged because Ana is rewriting it.")
