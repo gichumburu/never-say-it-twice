@@ -192,6 +192,42 @@ class Ends(Base):
         self.assertNotIn("deploy.sh", self.claude_md())
 
 
+class Capture(Base):
+    """What Claude is told after a capture, so it does not redo what is already set."""
+
+    def nsit(self, *args):
+        import contextlib
+        import io
+        from nsit import cli
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(list(args))
+        return buf.getvalue()
+
+    def test_recorded_rule_shows_its_end_condition_and_what_it_catches(self):
+        out = self.say("Leave the checkout page alone until the redesign branch is merged, Ana is rewriting it.")
+        ctx = out["additionalContext"]
+        self.assertIn("ends when the redesign branch is merged (checked by itself", ctx)
+        self.assertIn("catches edits to src/checkout/**", ctx)
+        self.assertIn("do not set them again", ctx)
+        out = self.say("Never use npm because it breaks the lockfile.")
+        self.assertIn("catches commands using `npm`", out["additionalContext"])
+
+    def test_repeating_what_is_set_changes_nothing(self):
+        self.say("Leave the checkout page alone until the redesign branch is merged, Ana is rewriting it.")
+        [r] = self.rules()
+        out = self.nsit("amend", r["id"], "--forbid-path", "src/checkout/**")
+        self.assertIn("nothing changed", out)
+        self.assertEqual(self.rules(), [r])
+        out = self.nsit("amend", r["id"], "--keyword", "checkout")
+        self.assertIn("amended", out)
+
+    def test_no_draft_flag_is_kept(self):
+        self.say("Never use npm because it breaks the lockfile.")
+        [r] = self.rules()
+        self.assertNotIn("draft", r)
+
+
 class Scope(Base):
     def test_path_rule_only_shows_for_its_files(self):
         self.say("In src/api always validate request bodies with zod because bad input crashed prod.")
