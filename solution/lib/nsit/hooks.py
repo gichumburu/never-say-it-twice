@@ -7,7 +7,7 @@ import datetime
 import re
 import time
 
-from . import capture, expiry, render, scope, store
+from . import capture, claudemd, expiry, render, scope, store
 from .redact import redact
 
 ESCALATE_AFTER = 1  # a rule broken this many times before gets blocked on the next try
@@ -71,13 +71,17 @@ def session_start(inp):
     store.write_state(root, "session.json", {"session_id": session, "started": store.now_iso()})
     if inp.get("source") in ("startup", "clear", "compact", None):
         store.write_state(root, "shown-%s.json" % (session or "x"), [])
+    store.write_state(root, "claudemd.json", {})  # force a full CLAUDE.md sync
+    synced = claudemd.sync_if_changed(root) or {}
 
     rules = store.load(root)
     ended, stale = [], []
     for r in rules:
         reason = expiry.check_expiry(root, r)
         if reason:
-            store.retire(root, r["id"], "ended: " + reason, status="expired")
+            old = store.retire(root, r["id"], "ended: " + reason, status="expired")
+            if claudemd.after_retire(root, [old]):
+                reason += "; its CLAUDE.md line was removed"
             ended.append((r, reason))
             continue
         why_stale = expiry.check_stale(root, r)
@@ -96,6 +100,11 @@ def session_start(inp):
     lines = ["[never-say-it-twice] Project memory is on: %d active rule(s) in .nsit/rules.jsonl. "
              "Project-wide rules are in CLAUDE.md; %d rule(s) for specific files or tasks will be shown when they apply."
              % (len(active), len(scoped))]
+    if synced.get("imported"):
+        lines.append("Imported %d rule(s) written in CLAUDE.md, so they are checked and enforced like the rest."
+                     % len(synced["imported"]))
+    if synced.get("removed_duplicates"):
+        lines.append("Removed duplicate CLAUDE.md line(s): " + "; ".join(synced["removed_duplicates"]))
     if ended:
         lines.append("These rules have ended and were retired, so they no longer apply:")
         lines += ["- %s: %s (%s)" % (r["id"], r["text"], why) for r, why in ended]
@@ -136,6 +145,7 @@ def user_prompt_submit(inp):
     prompt = inp.get("prompt") or ""
     store.ensure_store(root)
     store.write_state(root, "session.json", {"session_id": session})
+    claudemd.sync_if_changed(root)
     lines = []
 
     rules = store.load(root)
@@ -164,6 +174,8 @@ def user_prompt_submit(inp):
         if old:
             d["supersedes"] = old["id"]
         rule, created, retired = store.upsert(root, d)
+        claudemd.after_retire(root, retired, rule)
+        rule = store.find(store.load(root), rule["id"]) or rule
         recorded.append((rule, created, retired))
         rules = store.load(root)
     if recorded:
@@ -174,7 +186,9 @@ def user_prompt_submit(inp):
             if not created:
                 line += " [already known; not duplicated]"
             for old in retired:
-                line += " [replaces %s: %s]" % (old["id"], old["text"])
+                line += " [replaces %s: %s%s]" % (old["id"], old["text"],
+                                                 "; the CLAUDE.md line was rewritten in place"
+                                                 if claudemd.lives_in_claude_md(old) else "")
             lines.append(line)
         needs = [r for r, c, _ in recorded if r.get("why_source") == "not_stated"]
         lines.append(
@@ -239,6 +253,7 @@ def pre_tool_use(inp):
     session = inp.get("session_id")
     tool = inp.get("tool_name") or ""
     ti = inp.get("tool_input") or {}
+    claudemd.sync_if_changed(root)
     paths, content, command = _targets(tool, ti)
     rels = [scope.relpath(p, root) for p in paths if p]
     rules = [r for r in store.load(root) if r.get("status") == "active"]
@@ -371,6 +386,11 @@ def post_tool_use(inp):
         return None
     failures = [f for f in failures if f is not match and f.get("command") != match["command"]]
     store.write_state(root, "failures.json", failures)
+    # Never learn "use X instead" when X breaks a rule the person set (e.g. pnpm is missing,
+    # so Claude fell back to npm, which they banned): that would contradict them.
+    active = [r for r in store.load(root) if r.get("status") == "active" and r.get("kind") == "rule"]
+    if any(_breaks(r, [], "", ok, "Bash") for r in active):
+        return None
 
     failed_words = match["command"].split()
     prefix = " ".join(failed_words[:2]) if len(failed_words) > 1 else failed_words[0]

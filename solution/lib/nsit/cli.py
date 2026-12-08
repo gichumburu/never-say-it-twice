@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 
-from . import capture, expiry, render, scope, store
+from . import capture, claudemd, expiry, render, scope, store
 
 
 def _scope_from(args, base=None):
@@ -72,13 +72,22 @@ def cmd_add(args, root, supersede=None):
         supersedes=supersede or args.supersedes,
     )
     rule, created, retired = store.upsert(root, rule)
+    changes = claudemd.after_retire(root, retired, rule)
+    rule = store.find(store.load(root), rule["id"]) or rule
     msg = ("added " if created else "already known, merged into ") + rule["id"]
     for old in retired:
         msg += "; replaced %s (%s), moved to the archive" % (old["id"], old["text"])
+    for kind, _, _ in changes:
+        msg += "; CLAUDE.md line %s" % ("rewritten in place" if kind == "replaced" else "removed")
     _finish(root, rule, msg)
 
 
 def cmd_amend(args, root):
+    current = store.find(store.load(root), args.id)
+    if current and args.text and claudemd.lives_in_claude_md(current):
+        sys.exit("nsit: %s is a line in CLAUDE.md; change its wording with: nsit supersede %s \"<new rule>\" --why \"...\""
+                 % (current["id"], current["id"]))
+
     def fn(r):
         if args.text:
             r["text"] = store.normalize_text(args.text)
@@ -126,12 +135,16 @@ def cmd_supersede(args, root):
 
 def cmd_retire(args, root):
     r = store.retire(root, args.id, args.reason or "retired by request")
+    removed = claudemd.after_retire(root, [r])
     render.write_claude_md(root, store.load(root))
-    print("retired %s (%s), moved to .nsit/archive.jsonl" % (r["id"], r["text"]))
+    print("retired %s (%s), moved to .nsit/archive.jsonl%s"
+          % (r["id"], r["text"], "; its CLAUDE.md line was removed" if removed else ""))
 
 
 def cmd_drop(args, root):
     r = store.drop(root, args.id)
+    if claudemd.lives_in_claude_md(r):
+        claudemd.ignore(root, r["id"])  # the line stays; it just isn't treated as a rule
     render.write_claude_md(root, store.load(root))
     print("dropped %s (%s): not kept" % (r["id"], r["text"]))
 
@@ -235,6 +248,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     root = store.project_root()
     try:
+        claudemd.sync_if_changed(root)
         {"add": cmd_add, "amend": cmd_amend, "supersede": cmd_supersede, "retire": cmd_retire, "drop": cmd_drop,
          "list": cmd_list, "show": cmd_show, "for": cmd_for, "check": cmd_check, "render": cmd_render}[args.cmd](args, root)
     except store.StoreError as e:
