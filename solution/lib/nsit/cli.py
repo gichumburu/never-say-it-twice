@@ -195,6 +195,14 @@ def cmd_drop(args, root):
     print("dropped %s (%s): not kept" % (r["id"], r["text"]))
 
 
+def cmd_restore(args, root):
+    try:
+        r = store.restore(root, args.id)
+    except store.StoreError as e:
+        sys.exit("nsit: %s" % e)
+    _finish(root, r, "restored %s from the archive" % r["id"])
+
+
 def cmd_list(args, root):
     rules = store.load(root)
     if args.archive:
@@ -289,6 +297,8 @@ def main(argv=None):
     p = sub.add_parser("for", help="rules that apply to a path or a task")
     p.add_argument("what", choices=["path", "task"])
     p.add_argument("value")
+    p = sub.add_parser("restore", help="bring a retired or unused rule back from the archive")
+    p.add_argument("id")
     sub.add_parser("check", help="report rules that have ended or gone stale")
     sub.add_parser("render", help="rewrite the CLAUDE.md block")
     args = ap.parse_args(argv)
@@ -296,6 +306,7 @@ def main(argv=None):
     try:
         claudemd.sync_if_changed(root)
         {"add": cmd_add, "amend": cmd_amend, "supersede": cmd_supersede, "retire": cmd_retire, "drop": cmd_drop,
+         "restore": cmd_restore,
          "list": cmd_list, "show": cmd_show, "for": cmd_for, "check": cmd_check, "render": cmd_render}[args.cmd](args, root)
     except store.StoreError as e:
         sys.exit("nsit: %s" % e)

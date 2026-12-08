@@ -65,6 +65,8 @@ _SCOPE_LEAD = re.compile(
     r"),\s*", re.I)
 _GENERIC = {"the", "a", "an", "any", "our", "your", "new", "code", "stuff", "work", "files", "file", "changes",
             "things", "related", "anything", "everything", "tasks", "task", "logic", "parts", "bits"}
+_GENERIC_HEAD = {"template", "page", "file", "component", "module", "script", "config", "screen", "view", "form",
+                 "endpoint", "handler", "helper", "util", "test", "spec", "style", "layout", "class", "function"}
 _QUESTION_START = re.compile(r"^\s*(?:why|how|what|when|where|which|who|can|could|would|does|do you|did|is|are|should i|should we)\b", re.I)
 _WHY_SPLIT = re.compile(r"\s*(?:,|;|\s[-–—]+)?\s*\b(because|since|so that|as otherwise|otherwise|due to|the reason is|it'?s because)\b\s*", re.I)
 _NEXT_REASON = re.compile(r"^\s*(?:it|that|this|they|those|these|the reason|otherwise|because)\b", re.I)
@@ -133,6 +135,9 @@ def topic_keywords(sentence):
     if not words:
         return []
     w = words[-1]
+    # "invoice templates" is about invoices: a generic last word gives way to the word before it.
+    if len(words) > 1 and (w in _GENERIC_HEAD or w[:-1] in _GENERIC_HEAD or w[:-2] in _GENERIC_HEAD):
+        w = words[-2]
     if w.endswith("ies") and len(w) > 4:
         w = w[:-3] + "y"
     elif w.endswith("s") and not w.endswith("ss") and len(w) > 3:

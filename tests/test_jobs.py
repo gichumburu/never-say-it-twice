@@ -285,6 +285,88 @@ class Scope(Base):
         self.assertEqual(len(self.rules()), 1)
 
 
+class Unused(Base):
+    """Extension: rules for files or tasks that never come up are retired, and can be brought back."""
+
+    def setUp(self):
+        super().setUp()
+        store.write_json(self.root, "config.json", {"retire_unused_after_sessions": 3})
+
+    def nsit(self, *args):
+        import contextlib
+        import io
+        from nsit import cli
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(list(args))
+        return buf.getvalue()
+
+    def new_session(self, n, prompt=None):
+        self.session = "s%d" % n
+        out = self.start()
+        if prompt:
+            self.say(prompt)
+        return out
+
+    def texts(self):
+        return sorted(r["text"] for r in self.rules())
+
+    def test_rule_that_never_comes_up_is_retired(self):
+        self.say("When editing invoice templates, always right-align amounts, because finance prints them.")
+        self.say("When writing database migrations, always add a down migration, because rollbacks failed.")
+        self.say("Never use npm because it breaks the lockfile.")
+        self.say("Always write commit messages in English, because the team is international.")
+        out = None
+        for n in range(2, 5):
+            out = self.new_session(n, "Add a migration for the email column.")
+        self.assertIn("retired as unused", out["additionalContext"])
+        self.assertIn("invoice", out["additionalContext"])
+        self.assertNotIn("invoice", " ".join(self.texts()))
+        self.assertEqual(len(self.texts()), 3)  # the used, the forbidding and the project-wide rule stay
+        [gone] = store.load_archive(self.root)
+        self.assertEqual(gone["status"], "unused")
+        self.assertIn("did not come up in 3 sessions", gone["retired_reason"])
+        [mig] = [r for r in self.rules() if "migration" in r["text"]]
+        self.assertGreaterEqual(mig["uses"], 1)
+        self.assertEqual(mig["idle_sessions"], 0)
+
+    def test_resume_and_repeat_starts_do_not_count(self):
+        self.say("When editing invoice templates, always right-align amounts, because finance prints them.")
+        for _ in range(5):
+            self.start()
+            self.start(source="resume")
+            self.start(source="compact")
+        self.assertEqual(self.rules()[0]["idle_sessions"], 1)
+
+    def test_restore_brings_it_back(self):
+        self.say("When editing invoice templates, always right-align amounts, because finance prints them.")
+        for n in range(2, 5):
+            self.new_session(n)
+        self.assertEqual(self.rules(), [])
+        [gone] = store.load_archive(self.root)
+        out = self.nsit("restore", gone["id"])
+        self.assertIn("restored", out)
+        [back] = self.rules()
+        self.assertEqual(back["status"], "active")
+        self.assertEqual(back["idle_sessions"], 0)
+        self.assertEqual(back["why"], "finance prints them")
+        self.assertEqual(store.load_archive(self.root), [])
+
+    def test_superseded_rule_is_not_restored(self):
+        self.say("We use npm for everything because the CI image only has npm.")
+        self.say("From now on use pnpm instead of npm because CI now ships pnpm.")
+        [old] = store.load_archive(self.root)
+        with self.assertRaises(SystemExit):
+            self.nsit("restore", old["id"])
+
+    def test_can_be_turned_off(self):
+        store.write_json(self.root, "config.json", {"retire_unused_after_sessions": 0})
+        self.say("When editing invoice templates, always right-align amounts, because finance prints them.")
+        for n in range(2, 10):
+            self.new_session(n)
+        self.assertEqual(len(self.rules()), 1)
+
+
 class Learn(Base):
     def test_failure_then_fix_becomes_lesson(self):
         self.ev(hooks.post_tool_use_failure, tool_name="Bash", tool_input={"command": "npm test"},
