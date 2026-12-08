@@ -145,6 +145,8 @@ def user_prompt_submit(inp):
     prompt = inp.get("prompt") or ""
     store.ensure_store(root)
     store.write_state(root, "session.json", {"session_id": session})
+    # The person's latest words: only they can lift a blocking rule (see cli._person_allows).
+    store.write_state(root, "last_prompt.json", {"session": session, "prompt": prompt[:4000]})
     claudemd.sync_if_changed(root)
     lines = []
 
@@ -258,6 +260,15 @@ def pre_tool_use(inp):
     rels = [scope.relpath(p, root) for p in paths if p]
     rules = [r for r in store.load(root) if r.get("status") == "active"]
 
+    # The store is changed only through nsit, which checks who asked; never by editing its files.
+    touches_store = (tool != "Bash" and any(rel == ".nsit" or rel.startswith(".nsit/") for rel in rels)) or \
+        (tool == "Bash" and re.search(r"(?:^|[\s'\"=/])\.nsit/", command or "")
+         and re.search(r"\b(?:rm|mv|cp|sed\s+-i|tee|truncate|python3?|perl|echo|printf|cat\s*>)\b|>", command or ""))
+    if touches_store and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"):
+        return _out("PreToolUse", permissionDecision="deny", permissionDecisionReason=(
+            "The project's rule store in .nsit/ is changed only with the nsit command (nsit add, amend, supersede, "
+            "retire, drop), so every change keeps its who, when and why. Use nsit instead of editing these files."))
+
     reminders, notes = [], []
     for r in rules:
         hit = _breaks(r, rels, content, command, tool)
@@ -270,9 +281,9 @@ def pre_tool_use(inp):
             r = store.update(root, r["id"], esc)
             render.write_claude_md(root, store.load(root))
             reason = ("Blocked by project rule %s: %s. Why: %s. It was agreed by %s on %s and has been broken %d "
-                      "time(s), so it now blocks instead of reminding. Do it the way the rule says. If the person "
-                      "explicitly wants to change the rule, run `nsit retire %s --reason \"...\"` or "
-                      "`nsit supersede %s \"<new rule>\" --why \"...\"` first."
+                      "time(s), so it now blocks instead of reminding. Do it the way the rule says. Do not try to "
+                      "remove or work around the rule yourself: only the person can lift it. If they want it changed, "
+                      "ask them to say so; after their message you can run `nsit retire %s` or `nsit supersede %s`."
                       % (r["id"], r["text"], r["why"], r.get("who"), render.short_date(r.get("when")),
                          r["violations"], r["id"], r["id"]))
             return _out("PreToolUse", permissionDecision="deny", permissionDecisionReason=reason)

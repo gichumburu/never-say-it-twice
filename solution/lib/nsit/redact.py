@@ -55,6 +55,31 @@ _PROSE_STOP = (r"(?:read|set|stored|kept|loaded|in|from|the|a|an|not|now|require
                r"configured|mounted|exported)\b")
 _PROSE_RE = re.compile(r"(\b" + _SECRET_WORD + r"\s+(?:is|was|=)\s+)(?!" + _PROSE_STOP + r")(\S+)", re.I)
 _LONG_RE = re.compile(r"[A-Za-z0-9_+=-]{32,}")
+# A secret-looking value within a few words after a secret word:
+# "the stripe key pk-9f8e7d6c5b4a", "db pw is Tr0ub4dor&3", "my token is: abc123def456".
+_NEAR_WORD = (r"(?:secret|token|passw(?:or)?d|pwd|pw|passphrase|passcode|pin|key|apikey|api[_ -]?key|credentials?|"
+              r"auth|dsn|cookie|session[_ -]?id)")
+_NEAR_RE = re.compile(
+    r"(\b(?P<w>" + _NEAR_WORD + r")s?\b[\"']?(?:\s+(?!is\b|was\b|are\b)[A-Za-z][\w-]{0,15}){0,3}?\s*(?:\bis\b|\bwas\b|\bare\b|=|:)?\s*:?\s*[\"']?)"
+    r"([^\s\"',;`]{6,})", re.I)
+
+
+def _looks_secret(v, word=""):
+    v = v.rstrip(".)")
+    if re.match(r"^(?:pin|passcode|pw|pwd|passw(?:or)?d)$", word or "", re.I) and re.match(r"^\d{4,}$", v):
+        return True
+    if len(v) < 6 or "/" in v or v.startswith(("$", "<", "[")) or MASK in v:
+        return False
+    letters = any(c.isalpha() for c in v)
+    digits = any(c.isdigit() for c in v)
+    symbols = any(c in "&$%#@!*^~+=_-." for c in v)
+    if re.match(r"^v?\d+(?:\.\d+)+$", v):  # a version, not a secret
+        return False
+    return letters and digits and (len(v) >= 8 or symbols)
+
+
+def _near(m):
+    return m.group(1) + MASK if _looks_secret(m.group(3), m.group("w")) else m.group(0)
 
 _SENSITIVE_FILE_RE = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]*)?|[^/]*\.pem|[^/]*\.key|[^/]*\.p12|[^/]*\.pfx"
@@ -101,6 +126,7 @@ def redact(text):
     t = _ASSIGN_RE.sub(lambda m: m.group(0) if _keep_mask(m.group(2)) else m.group(1) + MASK, t)
     t = _FLAG_RE.sub(lambda m: m.group(0) if _keep_mask(m.group(2)) else m.group(1) + MASK, t)
     t = _PROSE_RE.sub(lambda m: m.group(0) if _keep_mask(m.group(2)) else m.group(1) + MASK, t)
+    t = _NEAR_RE.sub(_near, t)
     t = _LONG_RE.sub(_long_random, t)
     return t
 

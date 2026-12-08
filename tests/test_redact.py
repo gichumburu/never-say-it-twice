@@ -44,6 +44,24 @@ class RedactTest(unittest.TestCase):
                            "correcthorse", "s3cretpw"):
                 self.assertNotIn(secret, out, c)
 
+    def test_secret_near_a_secret_word(self):
+        # Missed before: found while reviewing gaps.
+        cases = {
+            "Never put the stripe key " + "pk-9f8e7d6c5b4a" + " in code.": "pk-9f8e7d6c5b4a",
+            "the db pw is " + "Tr0ub4dor&3": "Tr0ub4dor&3",
+            "my token is: " + "abc123def456ghi": "abc123def456ghi",
+            "the staging api key for CI is " + "q7Lm2Xv9Rt": "q7Lm2Xv9Rt",
+            "use PIN " + "48213977" + " for the test card": "48213977",
+        }
+        for text, secret in cases.items():
+            self.assertNotIn(secret, redact(text), text)
+
+    def test_near_word_leaves_ordinary_words(self):
+        for s in ["the key is in the vault", "token refresh happens every 15 minutes",
+                  "session id comes from the cookie header", "rotate the key before v2.10.3 ships",
+                  "store the api key in config/secrets.yml"]:
+            self.assertEqual(redact(s), s)
+
     def test_private_key(self):
         key = "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEow" + A30 + "\n-----END " + "RSA PRIVATE KEY-----"
         self.assertEqual(redact(key), MASK)

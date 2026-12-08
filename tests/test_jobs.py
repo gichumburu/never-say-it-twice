@@ -109,6 +109,23 @@ class Remember(Base):
         self.say("Don't use lodash in this repo.")
         self.assertEqual(len(self.rules()), 2)
 
+    def test_plain_dont_about_a_specific_thing_is_a_rule(self):
+        # Missed after the one-off fix: found while reviewing gaps.
+        self.say("Don't use lodash.")
+        self.say("Stop adding console.log calls.")
+        self.say("Don't push to main.")
+        self.assertEqual(sorted(r["text"] for r in self.rules()),
+                         ["Don't push to main", "Don't use lodash", "Stop adding console.log calls"])
+        self.say("Don't run anything. Don't change it.")
+        self.assertEqual(len(self.rules()), 3)
+
+    def test_banned_code_is_enforced_on_edits(self):
+        self.say("Stop adding console.log calls.")
+        first = self.edit("src/web/home.tsx", new="console.log('x')")
+        self.assertIn("breaks project rule", first["additionalContext"])
+        self.assertEqual(self.edit("src/web/home.tsx", new="console.log(1)")["permissionDecision"], "deny")
+        self.assertIsNone(self.bash("grep -rn console.log src").get("permissionDecision"))
+
     def test_lead_in_is_dropped(self):
         self.say("We're switching: use bun instead of yarn from now on, because bun is faster in CI.")
         [r] = self.rules()
@@ -138,6 +155,16 @@ class Ends(Base):
         self.assertEqual(self.rules(), [])
         self.assertIn("ended", out["additionalContext"])
         self.assertEqual(store.load_archive(self.root)[0]["status"], "expired")
+
+    def test_until_squash_merged(self):
+        # GitHub's default: squash, delete the branch. No merge commit is left.
+        self.say("Leave the checkout page alone until the redesign branch is merged, because Ana is rewriting it.")
+        git(self.root, "commit", "-q", "--allow-empty", "-m", "Tidy the redesign notes")  # mentions it, not a merge
+        self.start()
+        self.assertEqual(len(self.rules()), 1)
+        git(self.root, "commit", "-q", "--allow-empty", "-m", "Redesign checkout (#12)")
+        self.start()
+        self.assertEqual(self.rules(), [])
 
     def test_reason_after_until_clause(self):
         self.say("Leave the checkout page alone until the redesign is merged, Ana is rewriting it.")
@@ -237,6 +264,27 @@ class Block(Base):
         self.assertEqual(second["permissionDecision"], "deny")
         self.assertIn("lockfile", second["permissionDecisionReason"])
         self.assertIsNone(self.bash("pnpm install").get("permissionDecision"))
+
+    def test_claude_cannot_lift_a_block_itself(self):
+        from nsit import cli
+        self.say("Never use npm because it breaks the lockfile.")
+        self.bash("npm install")
+        self.assertEqual(self.bash("npm install")["permissionDecision"], "deny")
+        [r] = self.rules()
+        self.say("Install left-pad for me.")  # the person did not ask to lift it
+        for args in (["retire", r["id"]], ["supersede", r["id"], "Use npm", "--why", "x"],
+                     ["drop", r["id"]], ["amend", r["id"], "--no-forbid"]):
+            with self.assertRaises(SystemExit, msg=args):
+                cli.main(args)
+        self.assertEqual(self.rules()[0]["enforcement"], "block")
+        # Going around nsit is blocked too, but reading the store is fine.
+        self.assertEqual(self.edit(".nsit/rules.jsonl")["permissionDecision"], "deny")
+        self.assertEqual(self.bash("sed -i '' 's/block/remind/' .nsit/rules.jsonl")["permissionDecision"], "deny")
+        self.assertIsNone(self.bash("cat .nsit/rules.jsonl").get("permissionDecision"))
+        # Once the person says so, it can be lifted.
+        self.say("OK, retire the npm rule, we're fine with npm now.")
+        cli.main(["retire", r["id"], "--reason", "the person allowed npm again"])
+        self.assertEqual(self.rules(), [])
 
     def test_never_without_verb(self):
         self.say("Let's always use pnpm, never npm, because npm keeps breaking our lockfile.")
