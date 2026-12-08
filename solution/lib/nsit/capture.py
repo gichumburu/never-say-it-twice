@@ -43,6 +43,15 @@ _ONE_OFF_RE = re.compile(
     r"\b(?:just|anything|yet|this time|right now|for this (?:task|one|change|answer)|in (?:this|your) "
     r"(?:answer|reply|response)|only answer|without running)\b", re.I)
 _DONT_VERB_RE = re.compile(_DECISION[1], re.I)
+# "Don't use lodash" / "Stop adding console.log calls" / "Don't push to main": a convention about a
+# specific thing is lasting even without a reason. "Don't run anything" is not.
+_DONT_SPECIFIC_RE = re.compile(
+    r"\b(?:don'?t|do not|stop|avoid|no more|quit)\s+(?:ever\s+)?(?:use|using|run|running|add|adding|commit|"
+    r"committing|call|calling|import|importing|install|installing|push|pushing|deploy|deploying|mock|mocking|put|"
+    r"putting|leave|leaving)\s+(?:(?:to|into|on|in|onto)\s+)?(?:(?:the|any|a|an|more|new)\s+)?`?([\w@./:+-]+)`?",
+    re.I)
+_VAGUE = {"anything", "it", "that", "this", "them", "those", "these", "everything", "something", "any", "more",
+          "now", "here", "there", "yet", "stuff", "things", "me", "you", "again", "one", "code", "changes", "files"}
 _QUESTION_START = re.compile(r"^\s*(?:why|how|what|when|where|which|who|can|could|would|does|do you|did|is|are|should i|should we)\b", re.I)
 _WHY_SPLIT = re.compile(r"\s*(?:,|;|\s[-–—]+)?\s*\b(because|since|so that|as otherwise|otherwise|due to|the reason is|it'?s because)\b\s*", re.I)
 _NEXT_REASON = re.compile(r"^\s*(?:it|that|this|they|those|these|the reason|otherwise|because)\b", re.I)
@@ -95,7 +104,9 @@ def is_decision(sentence, has_reason_after=False):
     # is usually about the current task: only keep it when a reason comes with it.
     only_dont = [p for p in _DECISION if re.search(p, s, re.I)] == [_DECISION[1]]
     if only_dont and not lasting and not _WHY_SPLIT.search(s) and not has_reason_after:
-        return False
+        m = _DONT_SPECIFIC_RE.search(s)
+        if not m or m.group(1).lower().strip(".,") in _VAGUE:
+            return False
     return True
 
 
@@ -286,6 +297,12 @@ def parse_forbid(sentence, root):
             word = re.escape(target.split()[0])
             forbid["content"] = r"(?<![\w-])" + word + r"(?![\w-])"
             forbid["command"] = r"(?<![\w/-])" + word + r"(?![\w-])"
+    if not target:
+        m = re.search(r"\b(?:don'?t|do not|never|stop|avoid|no more)\s+(?:ever\s+)?(?:add|adding|put|putting|"
+                      r"leave|leaving|commit|committing)\s+(?:(?:any|more|new)\s+)?`?([A-Za-z_$][\w$.]*[\w$])`?", s, re.I)
+        if m and m.group(1).lower() not in _VAGUE:
+            forbid["target"] = m.group(1)
+            forbid["content"] = r"(?<![\w$.])" + re.escape(m.group(1)) + r"(?![\w$])"
     touch = re.search(r"\b(?:don'?t|do not|never|stop)\s+(?:ever\s+)?(?:touch|edit|modify|change|delete|rename|refactor)\b", s, re.I) \
         or re.search(r"\b(?:leave|keep)\s+.{1,80}\s+(?:alone|untouched|as is|as-is|frozen)\b", s, re.I)
     if touch:

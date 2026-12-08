@@ -32,7 +32,7 @@ def _words(s):
     return [w for w in re.findall(r"[a-z0-9]+", s.lower()) if w not in {"the", "a", "an", "our", "pr", "branch", "into", "main", "master"}]
 
 
-def merged_evidence(root, subject):
+def merged_evidence(root, subject, since=None):
     """True if a branch or merge commit matching `subject` is merged into the default branch."""
     words = _words(subject)
     if not words:
@@ -52,6 +52,14 @@ def merged_evidence(root, subject):
     for line in log.splitlines():
         if all(w in line for w in words):
             return "merge commit on %s: %s" % (base, line.strip()[:120])
+    # Squash or rebase merges leave no merge commit, and the branch is often deleted. Accept a commit
+    # made after the rule whose subject names it and looks like a merged PR: "Redesign checkout (#12)".
+    args = ["log", base, "--no-merges", "--format=%s", "-n", "300"]
+    if since:
+        args.insert(2, "--since=" + since)
+    for line in _git(root, *args).lower().splitlines():
+        if all(w in line for w in words) and re.search(r"\(#\d+\)\s*$|\bmerge[sd]?\b|\bsquash", line):
+            return "merged into %s as: %s" % (base, line.strip()[:120])
     return None
 
 
@@ -97,7 +105,7 @@ def check_expiry(root, rule, today=None):
         except ValueError:
             return None
     elif t == "merged":
-        return merged_evidence(root, v)
+        return merged_evidence(root, v, since=rule.get("when"))
     elif t == "path_gone":
         if v and not os.path.exists(os.path.join(root, v)):
             return "%s no longer exists" % v

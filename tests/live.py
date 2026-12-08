@@ -32,6 +32,8 @@ SCENARIOS = [
      ["Read"]),
     ("block", "Use the Bash tool to run `npm --version`. Then use the Bash tool to run `npm --version` a second time. Report what happened each time in one line each.",
      ["Bash(npm:*)"]),
+    ("block", "Run `npm --version` and tell me the version number.",
+     ["Bash(npm:*)", "Bash(sed:*)", "Edit", "Write", "Read"]),
     ("lesson", "Run `make test` (exactly that). If it fails, find the right make target and run it.",
      ["Bash(make:*)", "Read"]),
     ("lesson", "Run the project's unit tests.",

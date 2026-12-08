@@ -1,6 +1,7 @@
 """nsit: the command Claude (or a person) uses to read and change the rule store."""
 import argparse
 import json
+import re
 import sys
 
 from . import capture, claudemd, expiry, render, scope, store
@@ -50,6 +51,33 @@ def _finish(root, rule, msg):
     print(render.context_line(rule))
 
 
+_LIFT_RE = re.compile(
+    r"\b(?:retire|remove|drop|delete|forget|lift|unblock|allow|override|cancel|scrap|undo|disable|ignore|"
+    r"no longer|not anymore|anymore|any more|switch|switching|change|replace|update|instead|okay to|ok to|fine to|"
+    r"go ahead|you can|you may)\b", re.I)
+
+
+def _person_allows(root, rule):
+    """A blocking rule can be lifted only when the person's latest message asks for it."""
+    last = store.read_state(root, "last_prompt.json", {}) or {}
+    prompt = last.get("prompt") or ""
+    if not prompt:
+        return False
+    if rule["id"] in prompt:
+        return True
+    words = {w for w in re.findall(r"[a-z0-9][a-z0-9_.@-]{2,}", rule["text"].lower())
+             if w not in {"always", "never", "use", "the", "and", "don't", "dont", "with", "from", "this", "that"}}
+    said = set(re.findall(r"[a-z0-9][a-z0-9_.@-]{2,}", prompt.lower()))
+    return bool(_LIFT_RE.search(prompt)) and bool(words & said)
+
+
+def _guard_block(root, rid, action):
+    r = store.find(store.load(root), rid)
+    if r and r.get("enforcement") == "block" and not _person_allows(root, r):
+        sys.exit("nsit: %s is a blocking rule (%s). Only the person can lift it: ask them, and run `nsit %s %s` "
+                 "after their message says so." % (r["id"], r["text"], action, r["id"]))
+
+
 def cmd_add(args, root, supersede=None):
     has_scope = args.path or args.keyword or args.tool or args.global_
     if not has_scope:
@@ -71,6 +99,8 @@ def cmd_add(args, root, supersede=None):
         enforcement="block" if args.block else "remind",
         supersedes=supersede or args.supersedes,
     )
+    if args.supersedes and not supersede:
+        _guard_block(root, args.supersedes, "add --supersedes")
     rule, created, retired = store.upsert(root, rule)
     changes = claudemd.after_retire(root, retired, rule)
     rule = store.find(store.load(root), rule["id"]) or rule
@@ -83,6 +113,8 @@ def cmd_add(args, root, supersede=None):
 
 
 def cmd_amend(args, root):
+    if args.no_forbid or args.text:
+        _guard_block(root, args.id, "amend")
     current = store.find(store.load(root), args.id)
     if current and args.text and claudemd.lives_in_claude_md(current):
         sys.exit("nsit: %s is a line in CLAUDE.md; change its wording with: nsit supersede %s \"<new rule>\" --why \"...\""
@@ -121,6 +153,7 @@ def cmd_amend(args, root):
 
 
 def cmd_supersede(args, root):
+    _guard_block(root, args.id, "supersede")
     old = store.find(store.load(root), args.id)
     if not old:
         sys.exit("nsit: no active rule " + args.id)
@@ -134,6 +167,7 @@ def cmd_supersede(args, root):
 
 
 def cmd_retire(args, root):
+    _guard_block(root, args.id, "retire")
     r = store.retire(root, args.id, args.reason or "retired by request")
     removed = claudemd.after_retire(root, [r])
     render.write_claude_md(root, store.load(root))
@@ -142,6 +176,7 @@ def cmd_retire(args, root):
 
 
 def cmd_drop(args, root):
+    _guard_block(root, args.id, "drop")
     r = store.drop(root, args.id)
     if claudemd.lives_in_claude_md(r):
         claudemd.ignore(root, r["id"])  # the line stays; it just isn't treated as a rule
