@@ -22,12 +22,18 @@ def _scope_from(args, base=None):
 
 def _forbid_from(args, base=None):
     f = dict(base or {})
-    if args.forbid_command:
-        f["command"] = args.forbid_command
+    target = f.get("target")
+    for key, value in (("command", args.forbid_command), ("content", args.forbid_content)):
+        if not value:
+            continue
+        pat, problem = capture.check_regex(value, target)
+        if problem:
+            old = (" It already catches `%s` as its own word only (never inside a longer word), so leave it."
+                   % target) if f.get(key) and target else ""
+            sys.exit("nsit: not saved: --forbid-%s %s: %s.%s" % (key, json.dumps(value), problem, old))
+        f[key] = pat
     if args.forbid_path:
         f["paths"] = args.forbid_path
-    if args.forbid_content:
-        f["content"] = args.forbid_content
     return f or None
 
 

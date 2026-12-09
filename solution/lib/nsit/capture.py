@@ -326,6 +326,33 @@ def _trim_target(target):
     return " ".join(keep)
 
 
+_POSIX_CLASSES = {
+    "space": r"\s", "blank": r" \t", "digit": "0-9", "alpha": "a-zA-Z", "alnum": "a-zA-Z0-9",
+    "upper": "A-Z", "lower": "a-z", "word": r"\w", "xdigit": "0-9A-Fa-f",
+    "punct": r"!-/:-@\[-`{-~",
+}
+
+
+def python_regex(pat):
+    """Turn shell/grep-style regex bits Python doesn't know ([[:space:]], \\< \\>) into Python's own."""
+    if not pat:
+        return pat
+    pat = re.sub(r"\[:(\w+):\]", lambda m: _POSIX_CLASSES.get(m.group(1), m.group(0)), pat)
+    return pat.replace(r"\<", r"\b").replace(r"\>", r"\b")
+
+
+def check_regex(pat, target=None):
+    """Return (pattern, problem). The pattern is in Python's form; problem is None if it is usable."""
+    pat = python_regex(pat)
+    try:
+        rx = re.compile(pat)
+    except re.error as e:
+        return pat, "it is not a valid Python regex (%s)" % e
+    if target and not (rx.search(target) or rx.search(target + " x") or rx.search("cd . && " + target)):
+        return pat, "it no longer catches `%s` itself, so the rule would stop working" % target
+    return pat, None
+
+
 def _command_rx(cmd):
     words = [re.escape(w) for w in cmd.split()]
     return r"(?:^|[\s;&|(`])" + r"\s+".join(words) + r"(?=\s|$|;|&|\|)"

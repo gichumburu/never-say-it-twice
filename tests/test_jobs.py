@@ -458,6 +458,37 @@ class Block(Base):
         cli.main(["retire", r["id"], "--reason", "the person allowed npm again"])
         self.assertEqual(self.rules(), [])
 
+    def test_changing_the_pattern_cannot_switch_the_rule_off(self):
+        import contextlib
+        import io
+        from nsit import cli
+        self.say("Never use npm because it breaks the lockfile.")
+        [r] = self.rules()
+        before = r["forbid"]["command"]
+        # A pattern Python can't use, or one that misses npm itself, is refused and the rule is unchanged.
+        for bad in ("(npm", "^yarn$"):
+            with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["amend", r["id"], "--forbid-command", bad])
+            self.assertIn("not saved", str(e.exception.code))
+            self.assertEqual(self.rules()[0]["forbid"]["command"], before)
+        # Shell-style classes are turned into Python's, and the rule still works.
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["amend", r["id"], "--forbid-command", "(^|[;&|[:space:]])npm([[:space:]]|$)"])
+        self.assertIn(r"\s", self.rules()[0]["forbid"]["command"])
+        self.bash("npm install")
+        self.assertEqual(self.bash("cd web && npm ci")["permissionDecision"], "deny")
+        self.assertIsNone(self.bash("pnpm install").get("permissionDecision"))
+
+    def test_shell_style_pattern_already_in_the_store_still_catches(self):
+        self.say("Never use npm because it breaks the lockfile.")
+        path = os.path.join(self.root, ".nsit", "rules.jsonl")
+        [r] = self.rules()
+        r["forbid"]["command"] = "(^|[;&|[:space:]])npm([[:space:]]|$)"
+        with open(path, "w") as f:
+            f.write(json.dumps(r) + "\n")
+        self.bash("npm install")
+        self.assertEqual(self.bash("npm install")["permissionDecision"], "deny")
+
     def test_never_without_verb(self):
         self.say("Let's always use pnpm, never npm, because npm keeps breaking our lockfile.")
         self.assertEqual(sorted(r["text"] for r in self.rules()), ["Always use pnpm", "Never use npm"])
