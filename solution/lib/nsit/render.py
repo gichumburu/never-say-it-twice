@@ -57,7 +57,10 @@ def blocks_summary(r):
     f = r.get("forbid") or {}
     bits = []
     if f.get("command"):
-        bits.append("commands using `%s`" % (f.get("target") or f["command"]))
+        if f.get("target"):
+            bits.append("commands using `%s` as its own word (never inside a longer word)" % f["target"])
+        else:
+            bits.append("commands matching `%s`" % f["command"])
     if f.get("paths"):
         bits.append("edits to " + ", ".join(f["paths"]))
     if f.get("content"):

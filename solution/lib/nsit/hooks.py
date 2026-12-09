@@ -6,6 +6,7 @@ instead of depending on Claude remembering to do it.
 import datetime
 import re
 import time
+import warnings
 
 from . import capture, claudemd, expiry, render, scope, store
 from .redact import redact
@@ -312,10 +313,12 @@ def _targets(tool, ti):
 def _breaks(rule, rels, content, command, tool):
     f = rule.get("forbid") or {}
     try:
-        if command and f.get("command") and re.search(f["command"], command):
-            return "command matches"
-        if content and f.get("content") and re.search(f["content"], content):
-            return "new code matches"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            if command and f.get("command") and re.search(capture.python_regex(f["command"]), command):
+                return "command matches"
+            if content and f.get("content") and re.search(capture.python_regex(f["content"]), content):
+                return "new code matches"
     except re.error:
         return None
     if f.get("paths") and tool in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"):
