@@ -31,4 +31,4 @@
 
 **Where it stands:**
 
-Done, committed and pushed to `fix/command-pattern`. The PR is not opened yet; waiting for them to say so. It is about 03:30 UTC, and the deadline is 08:00 UTC.
+Done, committed and pushed to `fix/command-pattern`. The PR is not opened yet; waiting for them to say so. It is 03:15 UTC, and the deadline is 08:00 UTC.
