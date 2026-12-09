@@ -1,6 +1,9 @@
 {
   "name": "never-say-it-twice",
-  "owner": { "name": "gichumburu" },
+  "owner": {
+    "name": "gichumburu"
+  },
+  "description": "Never say it twice: a Claude Code plugin that gives Claude a project memory.",
   "plugins": [
     {
       "name": "never-say-it-twice",
