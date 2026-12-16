@@ -97,15 +97,19 @@ Everything stays inside the project folder. Nothing is written to your home fold
 
 ### Secrets
 
-Every value passes through a redaction step before it is written, so `.nsit/` and `CLAUDE.md` never hold a secret. The redaction masks:
+Every value passes through a redaction step before it is written, so `.nsit/` and `CLAUDE.md` are kept free of secrets. The redaction masks:
 - API keys and tokens: Anthropic, GitHub, AWS, Slack, Stripe and npm keys, and JWTs
 - private keys
 - passwords inside URLs
+- webhook links (Slack, Discord, Teams, Zapier and other `/hooks/` or `/webhook/` links) and `?key=` / `?sig=` values
+- codes said in words ("the door code is …", "alarm code: …", "use … as the gate code")
 - `Authorization` headers
 - `PASSWORD=` / `--token` style values
 - "the password is …" phrases
 - any secret-looking value within a few words of a secret word ("the stripe key pk-…", "db pw is …", "token is: …")
 - long random-looking strings
+
+It works on patterns, so a secret said in other words can still get through.
 
 The plugin never reads `.env` files. `tests/test_redact.py` and `tests/test_jobs.py` check that none of these reach the store.
 
@@ -153,7 +157,7 @@ nsit check                                          # list rules that have ended
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 62 tests: redaction and all six jobs, in a throwaway git repo
+python3 -m unittest discover -s tests   # 65 tests: redaction and all six jobs, in a throwaway git repo
 python3 tests/live.py                   # real `claude -p` sessions for all six jobs, with only this plugin (uses your Claude usage)
 ./try-plugin ~/some-project             # try it by hand, without your own setup
 ./check                                 # hand-in checks
