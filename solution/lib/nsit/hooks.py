@@ -212,7 +212,9 @@ def _find_superseded(rules, draft):
 def user_prompt_submit(inp):
     root = store.project_root(inp.get("cwd"))
     session = inp.get("session_id")
-    prompt = inp.get("prompt") or ""
+    full_prompt = inp.get("prompt") or ""
+    # Command output and pasted text are not the person speaking: they record and lift nothing.
+    prompt = capture.own_words(full_prompt)
     store.ensure_store(root)
     store.write_state(root, "session.json", {"session_id": session})
     # The person's latest words: only they can lift a blocking rule (see cli._person_allows).
@@ -283,7 +285,7 @@ def user_prompt_submit(inp):
     shown = _shown(root, session)
     relevant = [r for r in store.load(root)
                 if r.get("status") == "active" and not store.is_global(r) and r["id"] not in shown
-                and r["id"] not in {x[0]["id"] for x in recorded} and scope.applies_to_prompt(r, prompt)]
+                and r["id"] not in {x[0]["id"] for x in recorded} and scope.applies_to_prompt(r, full_prompt)]
     if relevant:
         lines.append("Project rules that apply to this task:")
         lines += ["- " + render.context_line(r) for r in relevant]
