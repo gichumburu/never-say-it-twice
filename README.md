@@ -47,6 +47,8 @@ The plugin captures sentences such as:
 - "leave X alone until…", "in this repo we…"
 - "don't…" when it comes with a reason or a lasting word, or names a specific thing ("don't use lodash", "stop adding console.log calls", "don't push to main")
 
+It only reads what you wrote yourself. Command input and output (`!` commands), pasted blocks, fenced code, and templates the app adds are ignored, so they can't record a rule or lift one. Words inside links and names (`never-say-it-twice`) don't count.
+
 It doesn't capture questions, or instructions that are only about the current reply ("just answer, don't run anything", "don't change the tests yet").
 
 If a capture is wrong, Claude removes it with `nsit drop <id>`.
@@ -157,7 +159,7 @@ nsit check                                          # list rules that have ended
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 65 tests: redaction and all six jobs, in a throwaway git repo
+python3 -m unittest discover -s tests   # 69 tests: redaction and all six jobs, in a throwaway git repo
 python3 tests/live.py                   # real `claude -p` sessions for all six jobs, with only this plugin (uses your Claude usage)
 ./try-plugin ~/some-project             # try it by hand, without your own setup
 ./check                                 # hand-in checks

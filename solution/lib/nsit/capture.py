@@ -104,12 +104,28 @@ def _sentences(text):
     return [p.strip() for p in parts if p and p.strip()]
 
 
+# Blocks that arrive in a message but are not the person speaking: command input and output, pasted
+# text, notices and templates the app adds. All are tags with a hyphen or underscore in the name.
+_NOT_SPOKEN_RE = re.compile(r"<([a-z]+(?:[-_][a-z0-9]+)+)\b[^>]*>.*?</\1\b[^>]*>", re.S | re.I)
+_FENCED_RE = re.compile(r"```.*?(?:```|\Z)", re.S)
+_URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I)
+# "never" and "always" inside a name, as in never-say-it-twice, are not instructions.
+_IN_NAME_RE = re.compile(r"(?<=[-_/.])(?:never|always|ever)\b|\b(?:never|always|ever)(?=[-_/]|\.\w)", re.I)
+
+
+def own_words(prompt):
+    """What the person wrote themselves."""
+    return _FENCED_RE.sub("\n", _NOT_SPOKEN_RE.sub("\n", prompt or "")).strip()
+
+
 def is_decision(sentence, has_reason_after=False):
     s = sentence.strip()
     if not s or s.endswith("?") or (_QUESTION_START.match(s) and not _SCOPE_LEAD.match(s)):
         return False
     if len(s) < 8 or len(s) > 400:
         return False
+    # Judge the words, not what is inside links and names.
+    s = _IN_NAME_RE.sub("x", _URL_RE.sub("link", s))
     if not _DECISION_RE.search(s):
         return False
     lasting = bool(_LASTING_RE.search(s))
