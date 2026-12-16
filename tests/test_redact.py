@@ -62,6 +62,41 @@ class RedactTest(unittest.TestCase):
                   "store the api key in config/secrets.yml"]:
             self.assertEqual(redact(s), s)
 
+    def test_webhook_links(self):
+        tail = "Ab3dEf6hIj9kLm2nOp5q"
+        for url in ["https://hooks." + "slack.com/services/T000AAAA/B000BBBB/" + tail,
+                    "https://discord." + "com/api/webhooks/1234567890/" + tail,
+                    "https://acme.webhook." + "office.com/webhookb2/" + tail,
+                    "https://ci.example.com/webhook/" + tail,
+                    "https://api.example.com/v1/notify?key=" + tail]:
+            out = redact("Always send alerts to %s because ops watches it." % url)
+            self.assertNotIn(tail, out, url)
+            self.assertIn("because ops watches it.", out)
+
+    def test_codes_said_in_words(self):
+        cases = {
+            "From now on the door code is " + "4821-9937" + ", never write it in tickets.": "4821-9937",
+            "The alarm code for the office is " + "77 31 02": "77 31 02",
+            "gate code: " + "5590#": "5590",
+            "the admin pin is " + "4521": "4521",
+            "recovery code is " + "ab12-cd34": "ab12-cd34",
+            "the code for the server room door is " + "6620-1188": "6620-1188",
+            "use " + "7741" + " as the gate code": "7741",
+            "our wifi code is " + "BlueHeron2024": "BlueHeron2024",
+            "the password for the admin panel is " + "swordfish": "swordfish",
+        }
+        for text, secret in cases.items():
+            self.assertNotIn(secret, redact(text), text)
+
+    def test_codes_and_links_that_are_not_secrets(self):
+        for s in ["the error code is 404 and the exit code is 1", "status code 200 means it worked",
+                  "pin node to 20.11.0", "keep the version pin at 3.11", "see https://example.com/docs/webhooks/overview",
+                  "the hook lives at https://github.com/a/b/blob/main/solution/hooks/run.py",
+                  "the zip code is 00100", "add a door code field to the form",
+                  "the password for staging is stored in the vault", "the code for the office page is in src/office",
+                  "run the access code path under test 1000 times"]:
+            self.assertEqual(redact(s), s)
+
     def test_private_key(self):
         key = "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEow" + A30 + "\n-----END " + "RSA PRIVATE KEY-----"
         self.assertEqual(redact(key), MASK)

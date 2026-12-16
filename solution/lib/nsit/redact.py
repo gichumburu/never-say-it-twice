@@ -29,6 +29,35 @@ _PRIVATE_KEY_RE = re.compile(
 )
 # A password embedded in a URL (scheme, user, colon, password, at-sign, host): only the password is masked.
 _URL_CRED_RE = re.compile(r"([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^/\s@]+(@)", re.I)
+# A webhook link is a password: whoever has it can post. Keep the service, mask the rest.
+_WEBHOOK_RE = re.compile(
+    r"(https?://(?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)/"
+    r"|(?:[a-z]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/"
+    r"|(?:[\w-]+\.webhook\.office\.com|outlook\.office(?:365)?\.com/webhook)/"
+    r"|hooks\.zapier\.com/hooks/|chat\.googleapis\.com/v\d+/spaces/|api\.telegram\.org/bot))"
+    r"[^\s\"'<>)`]+", re.I)
+# Any other .../webhook/ or .../hooks/ link whose tail holds a long generated part.
+_HOOK_PATH_RE = re.compile(r"(https?://[^\s\"'<>`]*?/(?:web)?hooks?/)([^\s\"'<>)`]+)", re.I)
+_GENERATED_RE = re.compile(r"(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{16,}")
+# ?key=... and ?sig=... in a link (?token= and the like are caught as assignments).
+_URL_QUERY_RE = re.compile(r"([?&](?:key|sig|signature|auth|code)=)[^&\s\"'<>)`]{8,}", re.I)
+# A code said in words: "the door code is 4821-9937", "alarm code: 77 31", "recovery code is ab12-cd34".
+_CODE_WORD = (r"(?:(?:door|gate|alarm|access|entry|security|unlock|lock|safe|vault|wifi|wi-fi|verification|recovery|"
+              r"backup|admin|master|2fa|mfa)[ -]?(?:code|pin|number|combination)|pin(?:[ -]?code)?|pass[ -]?code|otp|cvv|cvc)")
+_SPOKEN_CODE_RE = re.compile(
+    r"(\b" + _CODE_WORD + r"s?\b"
+    r"(?:(?:\s+(?:for|to|of|on|at)\s+[\w' -]{1,30}?)?\s*(?:\bis\b|\bwas\b|\bare\b|=|:)\s*|\s+)[\"']?)"
+    r"((?:[A-Za-z]{1,2}-?)?\d(?:[ -]?\d){2,}[#*]?|(?=[A-Za-z0-9-]*\d)[A-Za-z0-9]{3,8}(?:-[A-Za-z0-9]{3,8})+)", re.I)
+# "the wifi code is BlueHeron2024": letters and digits together, after is / : / =
+_WORD_CODE_RE = re.compile(
+    r"(\b" + _CODE_WORD + r"s?\b\s*(?:\bis\b|\bwas\b|=|:)\s*[\"']?)((?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{6,})", re.I)
+# "the code for the server room door is 6620-1188"
+_CODE_FOR_RE = re.compile(
+    r"(\bcode\s+(?:for|to)\s+[\w' -]{0,30}?\b(?:door|gate|alarm|safe|vault|lock|building|office|wifi)\b"
+    r"[\w' -]{0,20}?(?:\bis\b|=|:)\s*)(\d(?:[ -]?\d){2,}[#*]?)", re.I)
+# "use 7741 as the gate code"
+_CODE_AFTER_RE = re.compile(
+    r"\b\d(?:[ -]?\d){2,}[#*]?(\s+(?:as|is)\s+(?:the|our|my)\s+" + _CODE_WORD + r"\b)", re.I)
 # Authorization: Bearer xxx / Basic xxx / Token xxx
 _AUTH_HEADER_RE = re.compile(
     r"((?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)\s*[:=]\s*)"
@@ -53,7 +82,7 @@ _PROSE_STOP = (r"(?:read|set|stored|kept|loaded|in|from|the|a|an|not|now|require
                r"needed|available|invalid|wrong|expired|rotated|revoked|only|never|always|still|also|passed|injected|"
                r"managed|handled|generated|created|fetched|pulled|taken|given|sent|checked|validated|too|very|"
                r"configured|mounted|exported)\b")
-_PROSE_RE = re.compile(r"(\b" + _SECRET_WORD + r"\s+(?:is|was|=)\s+)(?!" + _PROSE_STOP + r")(\S+)", re.I)
+_PROSE_RE = re.compile(r"(\b" + _SECRET_WORD + r"(?:\s+(?:for|to|on|of)\s+[\w' -]{1,30}?)?\s+(?:is|was|=)\s+)(?!" + _PROSE_STOP + r")(\S+)", re.I)
 _LONG_RE = re.compile(r"[A-Za-z0-9_+=-]{32,}")
 # A secret-looking value within a few words after a secret word:
 # "the stripe key pk-9f8e7d6c5b4a", "db pw is Tr0ub4dor&3", "my token is: abc123def456".
@@ -120,6 +149,13 @@ def redact(text):
         return text
     t = _PRIVATE_KEY_RE.sub(MASK, text)
     t = _URL_CRED_RE.sub(lambda m: m.group(1) + MASK + m.group(2), t)
+    t = _WEBHOOK_RE.sub(lambda m: m.group(1) + MASK, t)
+    t = _HOOK_PATH_RE.sub(lambda m: m.group(1) + MASK if _GENERATED_RE.search(m.group(2)) else m.group(0), t)
+    t = _URL_QUERY_RE.sub(lambda m: m.group(1) + MASK, t)
+    t = _SPOKEN_CODE_RE.sub(lambda m: m.group(1) + MASK, t)
+    t = _WORD_CODE_RE.sub(lambda m: m.group(1) + MASK, t)
+    t = _CODE_FOR_RE.sub(lambda m: m.group(1) + MASK, t)
+    t = _CODE_AFTER_RE.sub(lambda m: MASK + m.group(1), t)
     t = _AUTH_HEADER_RE.sub(lambda m: m.group(1) + MASK, t)
     t = _BEARER_RE.sub(lambda m: m.group(1) + MASK, t)
     t = _TOKEN_RE.sub(MASK, t)
