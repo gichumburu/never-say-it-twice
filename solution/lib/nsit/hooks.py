@@ -117,14 +117,19 @@ def session_start(inp):
     synced = claudemd.sync_if_changed(root) or {}
 
     rules = store.load(root)
-    ended, stale = [], []
-    for r in rules:
+    ended, stale, back = [], [], []
+    pending = list(rules)
+    while pending:
+        r = pending.pop(0)
         reason = expiry.check_expiry(root, r)
         if reason:
             old = store.retire(root, r["id"], "ended: " + reason, status="expired")
-            if claudemd.after_retire(root, [old]):
+            returned, changes = claudemd.after_end(root, old)
+            if changes:
                 reason += "; its CLAUDE.md line was removed"
             ended.append((r, reason))
+            back += returned
+            pending += returned  # it may have ended too
             continue
         why_stale = expiry.check_stale(root, r)
         if why_stale and r.get("status") != "stale":
@@ -151,6 +156,10 @@ def session_start(inp):
     if ended:
         lines.append("These rules have ended and were retired, so they no longer apply:")
         lines += ["- %s: %s (%s)" % (r["id"], r["text"], why) for r, why in ended]
+    back = [r for r in back if r["id"] in {x["id"] for x in active}]
+    if back:
+        lines.append("A temporary rule ended, so what it had replaced applies again:")
+        lines += ["- %s: %s" % (r["id"], r["text"]) for r in back]
     if stale:
         lines.append("These rules have gone stale because the code moved. Check the code and fix each one now "
                      "(nsit supersede <id> \"<corrected rule>\", which keeps the original reason, or "
@@ -266,7 +275,8 @@ def user_prompt_submit(inp):
             if not created:
                 line += " [already known; not duplicated]"
             for old in retired:
-                line += " [replaces %s: %s%s]" % (old["id"], old["text"],
+                verb = "sets aside, until this rule ends," if rule.get("expires_when") else "replaces"
+                line += " [%s %s: %s%s]" % (verb, old["id"], old["text"],
                                                  "; the CLAUDE.md line was rewritten in place"
                                                  if claudemd.lives_in_claude_md(old) else "")
             lines.append(line)

@@ -426,6 +426,72 @@ class Clean(Base):
         self.assertEqual(md.count("nsit:begin"), 1)
 
 
+class Temporary(Base):
+    """A temporary rule sets the lasting one aside; it comes back when the temporary one ends."""
+
+    PNPM = "Always use pnpm because npm breaks the lockfile."
+    FOR_NOW = "Use npm instead of pnpm until %s because the CI image lacks pnpm."
+
+    def nsit(self, *args):
+        import contextlib
+        import io
+        from nsit import cli
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(list(args))
+        return buf.getvalue()
+
+    def texts(self):
+        return [r["text"] for r in self.rules()]
+
+    def test_lasting_rule_comes_back_when_the_temporary_one_expires(self):
+        self.say(self.PNPM)
+        out = self.say(self.FOR_NOW % "2020-01-01")
+        self.assertIn("sets aside, until this rule ends,", out["additionalContext"])
+        self.assertEqual(len(self.rules()), 1)
+        ctx = self.start()["additionalContext"]
+        self.assertIn("applies again", ctx)
+        self.assertEqual(self.texts(), ["Always use pnpm"])
+        self.assertIn("Always use pnpm", self.claude_md())
+        self.assertNotIn("Use npm instead", self.claude_md())
+
+    def test_it_stays_aside_while_the_temporary_rule_lasts(self):
+        self.say(self.PNPM)
+        self.say(self.FOR_NOW % "2999-01-01")
+        self.start()
+        [only] = self.texts()
+        self.assertIn("Use npm instead of pnpm", only)
+
+    def test_retiring_or_dropping_the_temporary_rule_brings_it_back(self):
+        for command in ("retire", "drop"):
+            self.say(self.PNPM)
+            self.say(self.FOR_NOW % "2999-01-01")
+            [temp] = self.rules()
+            self.assertIn("applies again", self.nsit(command, temp["id"]))
+            self.assertEqual(self.texts(), ["Always use pnpm"], command)
+            self.nsit("drop", self.rules()[0]["id"])
+
+    def test_a_lasting_replacement_stays_replaced(self):
+        self.say(self.PNPM)
+        self.say("Use bun instead of pnpm from now on, because bun is faster.")
+        [new] = self.rules()
+        self.nsit("retire", new["id"])
+        self.assertEqual(self.rules(), [])
+
+    def test_the_line_the_person_wrote_is_restored(self):
+        path = os.path.join(self.root, "CLAUDE.md")
+        with open(path, "w") as f:
+            f.write("# Project\n\n- Always use pnpm.\n")
+        self.start()
+        self.say(self.FOR_NOW % "2020-01-01")
+        self.assertIn("Use npm instead", self.claude_md())
+        self.start()
+        self.assertIn("- Always use pnpm.", self.claude_md())
+        self.assertNotIn("Use npm instead", self.claude_md())
+        self.start()
+        self.assertEqual(self.texts(), ["Always use pnpm"])
+
+
 class NotSpoken(Base):
     """Command output, pasted text and links are not the person making a rule."""
 

@@ -183,22 +183,33 @@ def cmd_supersede(args, root):
     cmd_add(args, root, supersede=old["id"])
 
 
+def _say_back(rules):
+    for r in rules:
+        print("%s applies again (%s); retire it too if it should not" % (r["id"], r["text"]))
+
+
 def cmd_retire(args, root):
     _guard_block(root, args.id, "retire")
     r = store.retire(root, args.id, args.reason or "retired by request")
-    removed = claudemd.after_retire(root, [r])
+    # Only a temporary rule gives way again: retiring a lasting replacement does not revive what it replaced.
+    back, removed = claudemd.after_end(root, r) if r.get("expires_when") else ([], claudemd.after_retire(root, [r]))
     render.write_claude_md(root, store.load(root))
     print("retired %s (%s), moved to .nsit/archive.jsonl%s"
           % (r["id"], r["text"], "; its CLAUDE.md line was removed" if removed else ""))
+    _say_back(back)
 
 
 def cmd_drop(args, root):
     _guard_block(root, args.id, "drop")
     r = store.drop(root, args.id)
+    # It was never a rule, so it never replaced anything either.
+    back = store.reinstate(root, r)
     if claudemd.lives_in_claude_md(r):
-        claudemd.ignore(root, r["id"])  # the line stays; it just isn't treated as a rule
+        if not any(claudemd.lives_in_claude_md(old) and claudemd.replace(root, r, old) for old in back):
+            claudemd.ignore(root, r["id"])  # the line stays; it just isn't treated as a rule
     render.write_claude_md(root, store.load(root))
     print("dropped %s (%s): not kept" % (r["id"], r["text"]))
+    _say_back(back)
 
 
 def cmd_restore(args, root):

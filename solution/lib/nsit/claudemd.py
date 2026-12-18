@@ -275,3 +275,15 @@ def after_retire(root, retired, new_rule=None):
         elif remove(root, old):
             changed.append(("removed", old["id"], None))
     return changed
+
+
+def after_end(root, ended):
+    """A temporary rule ended, or a rule was dropped: what it replaced applies again.
+
+    Returns (rules brought back, changes made to CLAUDE.md).
+    """
+    back = store.reinstate(root, ended)
+    for old in back:
+        if lives_in_claude_md(old) and _find_line(root, old)[0] is None and not replace(root, ended, old):
+            _write(root, (_read(root) or []) + [written_line(old)])
+    return back, after_retire(root, [ended])

@@ -290,6 +290,28 @@ def retire(root, rid, reason, status="retired"):
         return r
 
 
+def reinstate(root, ended):
+    """Bring back the rule that `ended` replaced, now that `ended` is gone. Returns the rules brought back."""
+    old_id = ended.get("supersedes")
+    if not old_id:
+        return []
+    with locked(root):
+        arch = load_archive(root)
+        idx = [i for i, a in enumerate(arch) if a["id"] == old_id and a.get("status") == "superseded"
+               and a.get("retired_reason") == "superseded by " + ended["id"]]
+        if not idx or find(load(root), old_id):
+            return []
+        r = dict(arch[idx[-1]])
+        for k in ("retired_reason", "retired_when", "stale_reason"):
+            r.pop(k, None)
+        r.update(status="active", idle_sessions=0, restored_when=now_iso())
+        validate(r)
+        save(root, load(root) + [r])
+        del arch[idx[-1]]
+        _write_jsonl(os.path.join(store_dir(root), ARCHIVE), arch)
+        return [r]
+
+
 def mark_used(root, ids):
     """A rule came up (shown for its files or task): it still matters."""
     ids = set(ids or [])
